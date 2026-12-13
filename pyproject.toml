@@ -1,0 +1,24 @@
+[project]
+name = "incopisos-estoque"
+version = "1.0.0"
+description = "Coletor automático (15 min) e painel web de estoque de cerâmicas do Portal Grupo Incopisos"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "playwright>=1.49.0",
+    "beautifulsoup4>=4.12.3",
+    "python-dotenv>=1.0.1",
+    "apscheduler>=3.10.4",
+    "openpyxl>=3.1.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.28.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+

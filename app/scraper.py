@@ -1,0 +1,558 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+from playwright.sync_api import Browser, Frame, Page, Playwright, sync_playwright
+
+from app.config import DEBUG_DIR, IMAGES_DIR, Settings
+from app.processor import (
+    normalize_text,
+    parse_report_html,
+    process_stock_rows,
+    safe_code_slug,
+    strip_accents,
+)
+
+logger = logging.getLogger("incopisos.scraper")
+
+
+class PortalScrapeError(RuntimeError):
+    """Raised when login, navigation, or table extraction fails."""
+
+
+def _norm_key(text: str) -> str:
+    return strip_accents(normalize_text(text)).lower()
+
+
+def _launch_browser(p: Playwright, settings: Settings) -> Browser:
+    channel = settings.playwright_channel.lower()
+    candidates: list[str | None]
+    if channel == "auto":
+        candidates = ["chrome", "msedge", None]
+    elif channel in {"chrome", "msedge"}:
+        candidates = [channel, None]
+    else:
+        candidates = [None]
+
+    last_err: Exception | None = None
+    for cand in candidates:
+        try:
+            kwargs: dict[str, Any] = {"headless": settings.playwright_headless}
+            if cand:
+                kwargs["channel"] = cand
+            logger.info("Iniciando navegador Playwright (channel=%s)", cand or "chromium")
+            return p.chromium.launch(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            logger.warning("Falha ao abrir channel=%s: %s", cand or "chromium", exc)
+
+    raise PortalScrapeError(
+        f"Não foi possível iniciar o navegador Playwright ({last_err}). "
+        "Verifique se Chrome/Edge está instalado ou rode 'uv run playwright install chromium'."
+    )
+
+
+def _save_debug_snapshot(page: Page, prefix: str = "last_error") -> None:
+    try:
+        DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+        png_path: Path = DEBUG_DIR / f"{prefix}.png"
+        html_path: Path = DEBUG_DIR / f"{prefix}.html"
+        page.screenshot(path=str(png_path), full_page=True)
+        html_parts = [f"<!-- URL: {page.url} -->\n", page.content()]
+        for idx, frame in enumerate(page.frames):
+            if frame != page.main_frame:
+                try:
+                    html_parts.append(
+                        f"\n<!-- FRAME {idx}: name={frame.name} url={frame.url} -->\n"
+                        + frame.content()
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+        html_path.write_text("\n".join(html_parts), encoding="utf-8", errors="replace")
+        logger.info("Diagnóstico salvo em %s e %s", png_path, html_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Não foi possível salvar snapshot de debug: %s", exc)
+
+
+def _wait_quiet(page: Page, ms: int = 1200) -> None:
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:  # noqa: BLE001
+        pass
+    page.wait_for_timeout(ms)
+
+
+def _select_option_smart(frame: Frame, select_el: Any, target: str) -> bool:
+    """
+    Selects an option in a <select> matching by value or visible label
+    (exact case/accent-insensitive first, then substring match).
+    """
+    target_norm = _norm_key(target)
+    if not target_norm:
+        return False
+
+    options = select_el.evaluate(
+        """(el) => Array.from(el.options).map((opt, idx) => ({
+            index: idx,
+            value: opt.value || '',
+            text: (opt.textContent || '').trim(),
+            selected: opt.selected
+        }))"""
+    )
+
+    chosen = None
+    # 1. Exact match on text or value
+    for opt in options:
+        if _norm_key(opt["text"]) == target_norm or _norm_key(opt["value"]) == target_norm:
+            chosen = opt
+            break
+
+    # 2. Substring match on text or value
+    if chosen is None:
+        for opt in options:
+            if target_norm in _norm_key(opt["text"]) or target_norm in _norm_key(opt["value"]):
+                chosen = opt
+                break
+
+    if chosen is None:
+        return False
+
+    if chosen["selected"]:
+        return True
+
+    select_el.select_option(index=chosen["index"])
+    return True
+
+
+def _find_select_by_hints(
+    pages: list[Page],
+    *,
+    label_hints: list[str],
+    name_hints: list[str],
+    option_hint: str,
+) -> tuple[Frame, Any] | None:
+    """
+    Finds a <select> across all pages and frames using 3 tiers:
+    1. name/id attribute matching name_hints
+    2. preceding/parent label text matching label_hints
+    3. an option matching option_hint
+    """
+    norm_labels = [_norm_key(h) for h in label_hints]
+    norm_names = [_norm_key(h) for h in name_hints]
+    norm_opt = _norm_key(option_hint)
+
+    candidates: list[tuple[int, Frame, Any]] = []
+
+    for page in pages:
+        for frame in page.frames:
+            try:
+                selects = frame.locator("select")
+                count = selects.count()
+            except Exception:  # noqa: BLE001
+                continue
+
+            for idx in range(count):
+                sel = selects.nth(idx)
+                try:
+                    info = sel.evaluate(
+                        """(el) => {
+                            const parentText = el.parentElement ? (el.parentElement.textContent || '') : '';
+                            const prevText = el.previousElementSibling ? (el.previousElementSibling.textContent || '') : '';
+                            const td = el.closest('td');
+                            const prevTd = td && td.previousElementSibling ? (td.previousElementSibling.textContent || '') : '';
+                            return {
+                                name: el.name || '',
+                                id: el.id || '',
+                                context: (prevTd + ' ' + prevText + ' ' + parentText).slice(0, 300),
+                                options: Array.from(el.options).map(o => ({
+                                    value: o.value || '',
+                                    text: (o.textContent || '').trim()
+                                }))
+                            };
+                        }"""
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+
+                score = 0
+                name_id = _norm_key(f"{info['name']} {info['id']}")
+                context = _norm_key(info["context"])
+                has_opt = any(
+                    norm_opt == _norm_key(o["text"])
+                    or norm_opt == _norm_key(o["value"])
+                    or (norm_opt and norm_opt in _norm_key(o["text"]))
+                    for o in info["options"]
+                )
+
+                if any(nh in name_id for nh in norm_names):
+                    score += 50
+                if any(lh in context for lh in norm_labels):
+                    score += 40
+                if has_opt:
+                    score += 30
+
+                # Must match at least label/name OR option
+                if score >= 30 and (has_opt or not norm_opt):
+                    candidates.append((score, frame, sel))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, best_frame, best_sel = candidates[0]
+    return best_frame, best_sel
+
+
+def _click_generate_button(pages: list[Page]) -> bool:
+    selectors = [
+        'input[type="submit"][value*="Gerar" i]',
+        'input[type="button"][value*="Gerar" i]',
+        'button:has-text("Gerar Relatório")',
+        'button:has-text("Gerar Relatorio")',
+        'button:has-text("Gerar")',
+        'input[value*="Relat" i]',
+    ]
+    for page in pages:
+        for frame in page.frames:
+            for sel in selectors:
+                try:
+                    loc = frame.locator(sel)
+                    if loc.count() > 0 and loc.first.is_visible():
+                        loc.first.click()
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+    return False
+
+
+def _extract_best_report_from_pages(pages: list[Page]) -> dict[str, Any]:
+    best: dict[str, Any] = {"representante": "", "headers": [], "raw_items": []}
+    fallback_rep = ""
+    for page in pages:
+        for frame in page.frames:
+            try:
+                html = frame.content()
+                frame_url = frame.url or page.url
+            except Exception:  # noqa: BLE001
+                continue
+            parsed = parse_report_html(html, base_url=frame_url)
+            if parsed["representante"] and not fallback_rep:
+                fallback_rep = parsed["representante"]
+            if len(parsed["raw_items"]) > len(best["raw_items"]):
+                best = parsed
+    if not best["representante"] and fallback_rep:
+        best["representante"] = fallback_rep
+    return best
+
+
+def _find_cached_image(slug: str) -> str | None:
+    if not IMAGES_DIR.exists():
+        return None
+    for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+        candidate = IMAGES_DIR / f"{slug}{ext}"
+        if candidate.exists() and candidate.stat().st_size > 200:
+            return f"/images/{candidate.name}"
+    return None
+
+
+def _cache_product_images(context: Any, raw_items: list[dict[str, Any]]) -> int:
+    """
+    Downloads and caches unique ceramic tile images inside data/images/
+    using the authenticated Playwright context (so ssid/cookies work).
+    Returns number of newly downloaded images.
+    """
+    IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    slug_to_src: dict[str, str] = {}
+    for item in raw_items:
+        code = normalize_text(item.get("codigo"))
+        src = normalize_text(item.get("image_src"))
+        if code and src:
+            slug = safe_code_slug(code)
+            if slug not in slug_to_src:
+                slug_to_src[slug] = src
+
+    slug_to_local: dict[str, str] = {}
+    downloaded = 0
+
+    for slug, img_url in slug_to_src.items():
+        cached = _find_cached_image(slug)
+        if cached:
+            slug_to_local[slug] = cached
+            continue
+        try:
+            resp = context.request.get(img_url, timeout=12000)
+            if not resp.ok:
+                continue
+            ctype = (resp.headers.get("content-type") or "").lower()
+            body = resp.body()
+            if len(body) < 200 or ("image" not in ctype and not body[:4].startswith((b"\xff\xd8", b"\x89PNG", b"GIF8", b"RIFF"))):
+                continue
+            ext = ".jpg"
+            if "png" in ctype or body.startswith(b"\x89PNG"):
+                ext = ".png"
+            elif "webp" in ctype or body[:4] == b"RIFF":
+                ext = ".webp"
+            elif "gif" in ctype or body.startswith(b"GIF8"):
+                ext = ".gif"
+            out_path = IMAGES_DIR / f"{slug}{ext}"
+            out_path.write_bytes(body)
+            slug_to_local[slug] = f"/images/{out_path.name}"
+            downloaded += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Falha ao baixar imagem de %s: %s", slug, exc)
+
+    # Attach local cached /images/... path to every raw item
+    for item in raw_items:
+        code = normalize_text(item.get("codigo"))
+        if code:
+            slug = safe_code_slug(code)
+            local_url = slug_to_local.get(slug) or _find_cached_image(slug) or ""
+            item["image_url"] = local_url
+
+    logger.info(
+        "Cache de imagens: %d SKUs com imagem (%d baixadas agora, %d já em cache)",
+        len(slug_to_local),
+        downloaded,
+        len(slug_to_local) - downloaded,
+    )
+    return downloaded
+
+
+def scrape_incopisos_stock(settings: Settings) -> dict[str, Any]:
+    """
+    Logs into Portal Grupo Incopisos, selects the Estoque report, applies filters
+    (Referencia=EXTRA, Tamanho=Todos, Marca=INCOPISOS), clicks Gerar Relatório,
+    and returns processed & grouped stock data.
+    """
+    if not settings.has_credentials:
+        raise PortalScrapeError(
+            "Credenciais não configuradas. Preencha PORTAL_USER e PORTAL_PASSWORD no arquivo .env."
+        )
+
+    dialogs: list[str] = []
+    started = time.monotonic()
+
+    with sync_playwright() as p:
+        browser = _launch_browser(p, settings)
+        context = browser.new_context(
+            viewport={"width": 1440, "height": 900},
+            locale="pt-BR",
+        )
+        page = context.new_page()
+        page.set_default_timeout(settings.playwright_timeout_ms)
+
+        def _on_dialog(dialog: Any) -> None:
+            dialogs.append(dialog.message)
+            logger.warning("Dialog do portal: %s", dialog.message)
+            try:
+                dialog.accept()
+            except Exception:  # noqa: BLE001
+                pass
+
+        page.on("dialog", _on_dialog)
+
+        try:
+            # 1. Login
+            logger.info("Acessando portal: %s", settings.portal_url)
+            page.goto(settings.portal_url, wait_until="domcontentloaded")
+            page.wait_for_selector("#form_user_id", state="visible")
+
+            page.fill("#form_user_id", settings.portal_user)
+            page.fill("#form_password", settings.portal_password)
+
+            if page.locator("#sistema").count() > 0:
+                try:
+                    page.select_option("#sistema", value=settings.portal_sistema)
+                except Exception:  # noqa: BLE001
+                    logger.warning("Não foi possível selecionar sistema=%s", settings.portal_sistema)
+
+            submit_btn = page.locator(
+                'input[type="submit"][value="Acessar"], form.formLogin input.btn, button[type="submit"]'
+            ).first
+            submit_btn.click()
+            _wait_quiet(page, 1800)
+
+            # Verify login succeeded
+            if dialogs:
+                joined_dialogs = " | ".join(dialogs)
+                if any(
+                    k in _norm_key(joined_dialogs)
+                    for k in ("inval", "erro", "senha", "usuario", "bloque")
+                ):
+                    _save_debug_snapshot(page, "last_error")
+                    raise PortalScrapeError(f"Login recusado pelo portal: {joined_dialogs}")
+
+            if page.locator("#form_user_id").count() > 0 and page.locator("#form_user_id").first.is_visible():
+                _save_debug_snapshot(page, "last_error")
+                raise PortalScrapeError(
+                    "Login não concluído (o portal continuou na tela de login). "
+                    "Verifique usuário, senha e tipo de acesso em 'Configurar Login'."
+                )
+
+            body_text_norm = _norm_key(page.locator("body").inner_text() or "")
+            if any(
+                phrase in body_text_norm
+                for phrase in (
+                    "login ou senha invalida",
+                    "usuario ou senha invalida",
+                    "senha invalida",
+                    "acesso negado",
+                )
+            ):
+                _save_debug_snapshot(page, "last_error")
+                raise PortalScrapeError(
+                    "Portal retornou 'Login ou senha inválida'. Clique em 'Configurar Login' "
+                    "e confira seu usuário, senha e o tipo de acesso (Representante/Cliente/Transportadora)."
+                )
+
+            # 2. Select "Estoque" in "Selecione um Relatório"
+            logger.info("Selecionando relatório: %s", settings.filter_relatorio)
+            relatorio_match = _find_select_by_hints(
+                context.pages,
+                label_hints=["selecione um relatorio", "relatorio"],
+                name_hints=["relat", "report", "menu"],
+                option_hint=settings.filter_relatorio,
+            )
+            if not relatorio_match:
+                _save_debug_snapshot(page, "last_error")
+                raise PortalScrapeError(
+                    "Dropdown 'Selecione um Relatório' não encontrado após o login. "
+                    "Veja o print em data/debug/last_error.png."
+                )
+
+            rel_frame, rel_select = relatorio_match
+            if not _select_option_smart(rel_frame, rel_select, settings.filter_relatorio):
+                _save_debug_snapshot(page, "last_error")
+                raise PortalScrapeError(
+                    f"Opção '{settings.filter_relatorio}' não encontrada no menu de relatórios."
+                )
+            _wait_quiet(page, 1800)
+
+            # 3. Apply filters: Referencia=EXTRA, Tamanho=Todos, Marca=INCOPISOS, Produto=""
+            filter_specs = [
+                (
+                    "Referencia",
+                    ["referencia", "ref."],
+                    ["referencia", "ref", "classe", "qualidade"],
+                    settings.filter_referencia,
+                ),
+                (
+                    "Tamanho",
+                    ["tamanho", "formato"],
+                    ["tamanho", "tam", "formato"],
+                    settings.filter_tamanho,
+                ),
+                (
+                    "Marca",
+                    ["marca", "linha"],
+                    ["marca", "fab", "brand"],
+                    settings.filter_marca,
+                ),
+            ]
+
+            for label, label_hints, name_hints, desired_val in filter_specs:
+                if not desired_val:
+                    continue
+                found = _find_select_by_hints(
+                    context.pages,
+                    label_hints=label_hints,
+                    name_hints=name_hints,
+                    option_hint=desired_val,
+                )
+                if not found:
+                    logger.warning("Filtro '%s' não encontrado para valor '%s'", label, desired_val)
+                    continue
+                f_frame, f_sel = found
+                ok = _select_option_smart(f_frame, f_sel, desired_val)
+                if not ok:
+                    _save_debug_snapshot(page, "last_error")
+                    raise PortalScrapeError(
+                        f"Não foi possível selecionar '{desired_val}' no filtro '{label}'."
+                    )
+                logger.info("Filtro %s = %s aplicado", label, desired_val)
+                _wait_quiet(page, 900)
+
+            # Optional Produto text filter
+            if settings.filter_produto:
+                for pg in context.pages:
+                    for fr in pg.frames:
+                        prod_input = fr.locator(
+                            'input[name*="prod" i], input[id*="prod" i]'
+                        )
+                        if prod_input.count() > 0 and prod_input.first.is_visible():
+                            prod_input.first.fill(settings.filter_produto)
+                            break
+
+            # 4. Click "Gerar Relatório"
+            logger.info("Clicando em 'Gerar Relatório'...")
+            if not _click_generate_button(context.pages):
+                _save_debug_snapshot(page, "last_error")
+                raise PortalScrapeError(
+                    "Botão 'Gerar Relatório' não encontrado. Veja data/debug/last_error.png."
+                )
+
+            # Wait for report table to render (handle both same-page and popup)
+            _wait_quiet(page, 2500)
+            parsed = _extract_best_report_from_pages(context.pages)
+            if not parsed["raw_items"]:
+                # Give slow PHP report a bit more time
+                _wait_quiet(page, 4000)
+                parsed = _extract_best_report_from_pages(context.pages)
+
+            if not parsed["raw_items"]:
+                _save_debug_snapshot(page, "last_error")
+                raise PortalScrapeError(
+                    "Relatório gerado, mas nenhuma linha de estoque foi encontrada na tabela. "
+                    "Verifique os filtros ou inspecione data/debug/last_error.png."
+                )
+
+            # Cache unique ceramic tile preview images while authenticated session is active
+            _cache_product_images(context, parsed["raw_items"])
+
+            # Save headers diagnostic (no sensitive info)
+            try:
+                DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+                (DEBUG_DIR / "last_run_meta.json").write_text(
+                    json.dumps(
+                        {
+                            "representante": parsed["representante"],
+                            "headers": parsed["headers"],
+                            "raw_rows": len(parsed["raw_items"]),
+                            "elapsed_sec": round(time.monotonic() - started, 2),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+            processed, raw_count, merged_duplicates = process_stock_rows(parsed["raw_items"])
+            logger.info(
+                "Coleta concluída em %.1fs: %d linhas brutas -> %d linhas tratadas (%d somadas)",
+                time.monotonic() - started,
+                raw_count,
+                len(processed),
+                merged_duplicates,
+            )
+
+            return {
+                "representante": parsed["representante"],
+                "headers": parsed["headers"],
+                "items": processed,
+                "raw_rows": raw_count,
+                "merged_duplicates": merged_duplicates,
+            }
+        except PortalScrapeError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _save_debug_snapshot(page, "last_error")
+            raise PortalScrapeError(f"Erro inesperado ao raspar portal: {exc}") from exc
+        finally:
+            context.close()
+            browser.close()
