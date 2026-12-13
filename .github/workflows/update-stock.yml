@@ -1,0 +1,71 @@
+name: Atualizar Estoque Incopisos (15 min)
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Instalar dependências Python
+        run: uv sync --no-dev
+
+      - name: Cache das imagens dos pisos
+        uses: actions/cache@v4
+        with:
+          path: data/images
+          key: incopisos-images-${{ github.run_id }}
+          restore-keys: |
+            incopisos-images-
+
+      - name: Instalar Chromium para Playwright
+        run: uv run playwright install --with-deps chromium
+
+      - name: Coletar estoque e gerar site estático (sem credenciais)
+        env:
+          PORTAL_URL: "http://portal.grupoincopisos.com.br/grupo/index.php?id_cia=8"
+          PORTAL_USER: ${{ secrets.PORTAL_USER }}
+          PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
+          PORTAL_SISTEMA: "PED"
+          FILTER_RELATORIO: "Estoque"
+          FILTER_REFERENCIA: "EXTRA"
+          FILTER_TAMANHO: "Todos"
+          FILTER_MARCA: "INCOPISOS"
+          FILTER_PRODUTO: ""
+          REFRESH_INTERVAL_MINUTES: "15"
+          PLAYWRIGHT_CHANNEL: "chromium"
+          PLAYWRIGHT_HEADLESS: "true"
+        run: uv run python scripts/build_static.py --out dist
+
+      - name: Preparar artefato para GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publicar no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
