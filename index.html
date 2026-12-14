@@ -3,210 +3,183 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gadia Representações — Acervo de Estoque Incopisos</title>
+  <title>Gadia Representações — Estoque Incopisos</title>
+  <link rel="icon" href="./static/gadia-logo.png" type="image/png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,600;1,9..144,700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./static/styles.css" />
 </head>
 <body data-mode="static">
-  <div class="atelier-layout">
-    <!-- 30% CACAU ESCURO: Architectural Command Rail -->
-    <aside class="cocoa-rail" aria-label="Painel de comando e métricas">
-      <div class="rail-brand">
-        <div class="logo-medallion">
-          <img src="./static/gadia-logo.png" alt="Gadia Representações" />
+  <div class="page-shell">
+    <!-- Minimal Top Navigation Bar -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-cluster">
+          <img class="brand-logo" src="./static/gadia-logo.png" alt="Gadia Representações" />
+          <div class="brand-divider" aria-hidden="true"></div>
+          <div class="brand-text">
+            <h1 class="brand-title">Estoque Incopisos</h1>
+            <div class="brand-meta" id="activeFilters">
+              <span>Referências: Extra &amp; Comercial</span>
+              <span aria-hidden="true">·</span>
+              <span>Marca Incopisos</span>
+            </div>
+          </div>
         </div>
-        <div class="brand-copy">
-          <span class="brand-kicker">Acervo Incopisos</span>
-          <h2>Gadia <em>Representações</em></h2>
+
+        <div class="topbar-actions">
+          <div class="sync-indicator" title="Status da sincronização">
+            <span class="status-dot" id="pulseDot"></span>
+            <div class="sync-copy">
+              <span class="sync-status-label" id="statusBadge">Carregando...</span>
+              <span class="sync-timer" id="syncTimes">Atualização automática · 15 min</span>
+            </div>
+          </div>
+
+          <div class="action-group" id="utilityGroup">
+            <button class="btn-ghost" id="btnExportXlsx" type="button">Excel</button>
+            <button class="btn-ghost" id="btnExportCsv" type="button">CSV</button>
+            <button class="btn-ghost" id="btnHistory" type="button">Histórico</button>
+            <button class="btn-ghost" id="btnConfigLogin" type="button">Login</button>
+            <button class="btn-primary" id="btnSync" type="button">
+              <span class="spinner" id="syncSpinner" hidden></span>
+              <span id="btnSyncText">Atualizar</span>
+            </button>
+          </div>
         </div>
       </div>
+    </header>
 
-      <!-- Sync Pulse & Primary 10% Electric Blue CTA -->
-      <section class="sync-monolith">
-        <div class="sync-row">
-          <span class="pulse-dot" id="pulseDot"></span>
-          <span class="sync-status-label" id="statusBadge">Carregando...</span>
-        </div>
-        <div class="sync-timer-readout" id="syncTimes">Sincronização automática · 15 min</div>
-        <a class="online-link-pill" id="onlineLinkPill" href="#" target="_blank" rel="noopener noreferrer" hidden>
-          Site Online ↗
-        </a>
-        <button class="btn-electric" id="btnSync" type="button">
-          <span class="spinner" id="syncSpinner" hidden></span>
-          <span id="btnSyncText">Atualizar Agora</span>
-          <span class="btn-arrow" aria-hidden="true">→</span>
-        </button>
-      </section>
+    <main class="main-container">
+      <!-- System Banners (Demo / Error) -->
+      <section class="banners" id="bannersContainer"></section>
 
-      <!-- Architectural KPI Stack -->
-      <section class="rail-kpis" aria-label="Indicadores de estoque">
-        <article class="cocoa-kpi kpi-hero">
-          <span class="cocoa-kpi-label">Estoque Total</span>
-          <strong class="cocoa-kpi-value" id="kpiTotalM2">0,00 m²</strong>
-          <span class="cocoa-kpi-sub" id="kpiTotalRows">0 linhas tratadas</span>
+      <!-- Minimalist Metric Strip -->
+      <section class="kpi-strip" aria-label="Resumo do estoque">
+        <article class="kpi-cell">
+          <span class="kpi-label" id="kpiScopeLabel">Estoque Total</span>
+          <strong class="kpi-value" id="kpiTotalM2">0,00 m²</strong>
+          <span class="kpi-sub" id="kpiTotalRows">0 linhas tratadas</span>
         </article>
 
-        <div class="rail-kpi-pair">
-          <article class="cocoa-kpi">
-            <span class="cocoa-kpi-label">Pronta Entrega</span>
-            <strong class="cocoa-kpi-value sm" id="kpiReadyM2">0,00 m²</strong>
-            <span class="cocoa-kpi-sub" id="kpiReadyRows">0 lotes</span>
-          </article>
+        <article class="kpi-cell">
+          <span class="kpi-label">Pronta Entrega</span>
+          <strong class="kpi-value" id="kpiReadyM2">0,00 m²</strong>
+          <span class="kpi-sub" id="kpiReadyRows">0 lotes disponíveis</span>
+        </article>
 
-          <article class="cocoa-kpi kpi-forecast-dark">
-            <span class="cocoa-kpi-label">⚠ Previsão</span>
-            <strong class="cocoa-kpi-value sm" id="kpiForecastM2">0,00 m²</strong>
-            <span class="cocoa-kpi-sub" id="kpiForecastRows">0 linhas</span>
-          </article>
-        </div>
+        <article class="kpi-cell kpi-clickable" id="kpiForecastCard" title="Clique para filtrar itens com previsão">
+          <span class="kpi-label kpi-label-forecast">Com Previsão</span>
+          <strong class="kpi-value" id="kpiForecastM2">0,00 m²</strong>
+          <span class="kpi-sub" id="kpiForecastRows">0 lotes programados</span>
+        </article>
 
-        <article class="cocoa-kpi kpi-compact">
-          <div>
-            <span class="cocoa-kpi-label">SKUs Únicos</span>
-            <strong class="cocoa-kpi-value xs" id="kpiUniqueSkus">0</strong>
-          </div>
-          <span class="cocoa-kpi-sub right" id="kpiMergedInfo">0 somadas</span>
+        <article class="kpi-cell">
+          <span class="kpi-label">SKUs Únicos</span>
+          <strong class="kpi-value" id="kpiUniqueSkus">0</strong>
+          <span class="kpi-sub" id="kpiMergedInfo">0 linhas somadas</span>
         </article>
       </section>
 
-      <!-- Live Specimen Mini-Dock inside Rail -->
-      <section class="rail-specimen" id="railSpecimen">
-        <div class="rail-specimen-head">
-          <span>Amostra em Foco</span>
-          <span class="mono-tag" id="railSpecCode">PASSE O MOUSE</span>
+      <!-- Subtle Forecast Notice -->
+      <section class="forecast-strip" id="forecastCallout" hidden>
+        <div class="forecast-strip-copy">
+          <span class="forecast-dot" aria-hidden="true"></span>
+          <strong id="forecastCalloutMsg"></strong>
+          <span class="forecast-disclaimer">Itens com previsão permanecem no estoque e estão sujeitos a alterações diárias.</span>
         </div>
-        <div class="rail-specimen-frame" id="railSpecFrame">
-          <div class="specimen-placeholder" id="railSpecPlaceholder">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-              <rect x="3" y="3" width="18" height="18" rx="3"/>
-              <circle cx="8.5" cy="8.5" r="1.5"/>
-              <path d="m21 15-5-5L5 21"/>
-            </svg>
-            <span>Passe o mouse sobre a tag de um piso para visualizar a textura</span>
-          </div>
-          <img id="railSpecImg" alt="Prévia do piso" hidden />
-        </div>
-        <div class="rail-specimen-caption" id="railSpecCaption">
-          <strong id="railSpecName">Acervo Incopisos</strong>
-          <span id="railSpecMeta">Imagens cacheadas diretamente do portal</span>
-        </div>
+        <button class="btn-link" id="btnFilterForecastQuick" type="button">Filtrar previsões</button>
       </section>
 
-      <!-- Bottom Utility Dock -->
-      <nav class="rail-utils" aria-label="Ações rápidas">
-        <button class="util-btn" id="btnConfigLogin" type="button">Login</button>
-        <button class="util-btn" id="btnExportXlsx" type="button">Excel</button>
-        <button class="util-btn" id="btnExportCsv" type="button">CSV</button>
-        <button class="util-btn" id="btnHistory" type="button">Histórico</button>
-      </nav>
-    </aside>
-
-    <!-- 60% AMARELO MANTEIGA: Editorial Showroom Stage -->
-    <div class="butter-stage">
-      <!-- Editorial Masthead -->
-      <header class="editorial-header">
-        <div class="masthead-left">
-          <div class="edition-stamps" id="activeFilters">
-            <span class="stamp">REFERÊNCIA: <strong>EXTRA</strong></span>
-            <span class="stamp">TAMANHO: <strong>TODOS</strong></span>
-            <span class="stamp">MARCA: <strong>INCOPISOS</strong></span>
-          </div>
-          <h1 class="editorial-title">Acervo <em>de Cerâmicas</em></h1>
-        </div>
-
-        <div class="masthead-right">
-          <div class="search-pill">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+      <!-- Clean Controls & Filters -->
+      <section class="controls-section" aria-label="Filtros e visualização">
+        <div class="controls-primary">
+          <div class="search-field">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
             </svg>
             <input
               type="search"
               id="searchInput"
-              placeholder="Buscar código, piso, EAN, lote, tonalidade ou data..."
+              placeholder="Buscar por código, piso, EAN, lote, tonalidade ou data..."
               autocomplete="off"
             />
           </div>
-          <div class="filtered-readout" id="filteredCounter">Carregando acervo...</div>
-        </div>
-      </header>
 
-      <!-- System Banners (Demo / Error) -->
-      <section class="banners" id="bannersContainer"></section>
-
-      <!-- Prominent Forecast Ribbon -->
-      <section class="forecast-ribbon" id="forecastCallout" hidden>
-        <div class="forecast-ribbon-left">
-          <span class="electric-stamp">⚠ PREVISÃO DE PRODUÇÃO</span>
-          <div class="forecast-ribbon-copy">
-            <strong id="forecastCalloutMsg"></strong>
-            <span>Itens com data futura permanecem incluídos no estoque e estão sujeitos a alterações diárias sem aviso prévio.</span>
+          <!-- Referência Switcher: Todas / Extra / Comercial -->
+          <div class="segmented-control ref-control" role="group" aria-label="Filtrar por referência">
+            <button class="seg-btn active" data-referencia="all" type="button">
+              Todas <span class="seg-count" id="refCountAll">0</span>
+            </button>
+            <button class="seg-btn" data-referencia="EXTRA" type="button">
+              Extra <span class="seg-count" id="refCountExtra">0</span>
+            </button>
+            <button class="seg-btn seg-comercial" data-referencia="COMERCIAL" type="button">
+              Comercial <span class="seg-count" id="refCountComercial">0</span>
+            </button>
           </div>
         </div>
-        <button class="btn-cocoa-sm" id="btnFilterForecastQuick" type="button">Filtrar previsões</button>
-      </section>
 
-      <!-- Editorial View & Filter Toolbar -->
-      <section class="studio-toolbar">
-        <div class="view-switcher" role="tablist" aria-label="Modo de visualização">
-          <button class="view-pill active" data-tab="editorial" role="tab" aria-selected="true" type="button">
-            Ficha Editorial
-          </button>
-          <button class="view-pill" data-tab="bento" role="tab" aria-selected="false" type="button">
-            Vitrine Bento
-          </button>
-          <button class="view-pill" data-tab="table" role="tab" aria-selected="false" type="button">
-            Grade Compacta
-          </button>
-        </div>
-
-        <div class="toolbar-right" id="stockControlsBar">
-          <div class="status-segmented" role="group" aria-label="Filtrar disponibilidade">
-            <button class="seg-chip active" data-previsao="all" type="button">Todos</button>
-            <button class="seg-chip" data-previsao="ready" type="button">Pronta Entrega</button>
-            <button class="seg-chip seg-forecast" data-previsao="forecast" type="button">⚠ Com Previsão</button>
+        <div class="controls-secondary">
+          <div class="controls-left">
+            <div class="segmented-control subtle" role="group" aria-label="Filtrar disponibilidade">
+              <button class="seg-chip active" data-previsao="all" type="button">Todos</button>
+              <button class="seg-chip" data-previsao="ready" type="button">Pronta entrega</button>
+              <button class="seg-chip seg-forecast" data-previsao="forecast" type="button">Previsão</button>
+            </div>
+            <span class="filtered-readout" id="filteredCounter">Carregando...</span>
           </div>
 
-          <div class="sort-cluster">
-            <select id="sortBySelect" aria-label="Ordenar por">
-              <option value="produto">Ordenar: Produto (A–Z)</option>
-              <option value="metragem">Ordenar: Metragem (m²)</option>
-              <option value="previsao_producao">Ordenar: Data Previsão</option>
-              <option value="codigo">Ordenar: Código</option>
-              <option value="lote">Ordenar: Lote</option>
-              <option value="tonalidade">Ordenar: Tonalidade</option>
-            </select>
-            <button class="dir-chip" id="btnSortDir" type="button" title="Inverter ordem">↑</button>
+          <div class="controls-right">
+            <div class="sort-cluster" id="sortControlsBar">
+              <select id="sortBySelect" aria-label="Ordenar por">
+                <option value="produto">Produto (A–Z)</option>
+                <option value="metragem">Metragem (m²)</option>
+                <option value="referencia">Referência</option>
+                <option value="previsao_producao">Data de previsão</option>
+                <option value="codigo">Código</option>
+                <option value="lote">Lote</option>
+                <option value="tonalidade">Tonalidade</option>
+              </select>
+              <button class="dir-btn" id="btnSortDir" type="button" title="Inverter ordenação">↑</button>
+            </div>
+
+            <div class="segmented-control subtle" role="tablist" aria-label="Modo de visualização">
+              <button class="view-pill active" data-tab="editorial" role="tab" aria-selected="true" type="button">Lista</button>
+              <button class="view-pill" data-tab="bento" role="tab" aria-selected="false" type="button">Vitrine</button>
+              <button class="view-pill" data-tab="table" role="tab" aria-selected="false" type="button">Tabela</button>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- VIEW 1: Non-Conventional Editorial Ledger (Ficha Editorial) -->
-      <main class="editorial-ledger" id="editorialView">
+      <!-- VIEW 1: Minimalist Editorial List -->
+      <section class="editorial-ledger" id="editorialView">
         <div class="ledger-list" id="editorialList">
           <div class="empty-state">Carregando acervo de cerâmicas...</div>
         </div>
-      </main>
+      </section>
 
-      <!-- VIEW 2: Visual Bento Showcase (Grouped by Product SKU) -->
+      <!-- VIEW 2: Clean Gallery Showcase (Grouped by SKU + Reference) -->
       <section class="bento-showcase" id="bentoView" hidden>
         <div class="bento-grid" id="bentoGrid">
           <div class="empty-state">Carregando vitrine de produtos...</div>
         </div>
       </section>
 
-      <!-- VIEW 3: High-Density Editorial Table (Grade Compacta) -->
+      <!-- VIEW 3: Crisp High-Density Table -->
       <section class="compact-sheet" id="tableView" hidden>
         <div class="sheet-scroll">
           <table class="sheet-table">
             <thead>
               <tr>
                 <th data-sort="codigo">Código</th>
-                <th data-sort="produto">Produto (passe o mouse)</th>
+                <th data-sort="produto">Produto</th>
+                <th data-sort="referencia" class="center">Referência</th>
                 <th data-sort="ean">EAN</th>
-                <th data-sort="previsao_producao">Disponibilidade / Previsão</th>
-                <th data-sort="qualidade" class="center">Ref</th>
+                <th data-sort="previsao_producao">Disponibilidade</th>
                 <th data-sort="bitola" class="center">Bit.</th>
                 <th data-sort="tonalidade" class="center">Ton.</th>
                 <th data-sort="lote">Lote</th>
@@ -219,14 +192,14 @@
           </table>
         </div>
       </section>
-    </div>
+    </main>
   </div>
 
-  <!-- Floating Magnetic Hover Specimen Preview Card -->
+  <!-- Floating Hover Specimen Preview -->
   <div class="hover-specimen" id="hoverSpecimen" hidden aria-hidden="true">
     <div class="hover-specimen-media">
       <img id="hoverSpecImg" alt="" />
-      <div class="hover-specimen-empty" id="hoverSpecEmpty" hidden>Imagem ainda não disponível</div>
+      <div class="hover-specimen-empty" id="hoverSpecEmpty" hidden>Prévia indisponível</div>
       <span class="hover-sku-pill" id="hoverSpecSku"></span>
     </div>
     <div class="hover-specimen-body">
@@ -236,31 +209,34 @@
     </div>
   </div>
 
-  <!-- Lightbox Modal (Click on product tag to inspect texture & open official link) -->
+  <!-- Lightbox Modal -->
   <div class="modal-backdrop" id="lightboxModal" hidden>
     <div class="modal modal-specimen" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
       <div class="modal-header">
-        <div>
-          <span class="mono-tag dark" id="lightboxSku"></span>
+        <div class="modal-title-group">
+          <div class="modal-badges">
+            <span class="mono-badge" id="lightboxSku"></span>
+            <span class="ref-badge" id="lightboxRef" hidden></span>
+          </div>
           <h2 id="lightboxTitle">Amostra de Piso</h2>
         </div>
-        <button class="btn-cocoa-sm" id="btnCloseLightbox" type="button">Fechar</button>
+        <button class="btn-ghost" id="btnCloseLightbox" type="button">Fechar</button>
       </div>
       <div class="modal-body lightbox-body">
         <div class="lightbox-photo-box">
           <img id="lightboxImg" alt="Foto do piso" hidden />
           <div class="lightbox-no-photo" id="lightboxNoPhoto" hidden>
-            Sem imagem em cache para este código ainda. Clique em "Atualizar Agora" para baixar do portal.
+            Sem imagem em cache para este código ainda. Clique em "Atualizar" para baixar do portal.
           </div>
         </div>
         <div class="lightbox-details">
           <div class="lightbox-forecast-box" id="lightboxForecast" hidden></div>
           <dl class="lightbox-specs" id="lightboxSpecs"></dl>
           <div class="lightbox-actions">
-            <a class="btn-electric" id="lightboxExternalLink" href="#" target="_blank" rel="noopener noreferrer" hidden>
+            <a class="btn-primary full" id="lightboxExternalLink" href="#" target="_blank" rel="noopener noreferrer" hidden>
               Ver ficha no site Incopisos ↗
             </a>
-            <button class="btn-cocoa-sm" id="lightboxFilterSku" type="button">Filtrar todos os lotes deste SKU</button>
+            <button class="btn-outline full" id="lightboxFilterSku" type="button">Filtrar todos os lotes deste SKU</button>
           </div>
         </div>
       </div>
@@ -272,11 +248,11 @@
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="configModalTitle">
       <div class="modal-header">
         <h2 id="configModalTitle">Configurar Login do Portal</h2>
-        <button class="btn-cocoa-sm" id="btnCloseConfig" type="button">Fechar</button>
+        <button class="btn-ghost" id="btnCloseConfig" type="button">Fechar</button>
       </div>
       <form class="modal-body config-form" id="configForm">
         <p class="form-hint">
-          Salvo <strong>apenas localmente</strong> no arquivo <code>.env</code> do seu computador.
+          As credenciais são salvas <strong>apenas localmente</strong> no arquivo <code>.env</code> do servidor.
         </p>
 
         <div class="field">
@@ -298,21 +274,9 @@
           </select>
         </div>
 
-        <hr style="border:none;border-top:1px dashed rgba(54,32,19,0.28);margin:4px 0;" />
-
-        <div class="field">
-          <label for="cfgGhRepo">Publicação Online — Repositório GitHub</label>
-          <input type="text" id="cfgGhRepo" name="gh_repo" placeholder="ex: denisflopes/incopisos-estoque" />
-        </div>
-
-        <div class="field">
-          <label for="cfgGhToken">Token do GitHub (GH_TOKEN)</label>
-          <input type="password" id="cfgGhToken" name="gh_token" placeholder="github_pat_... (opcional — publica online a cada 15 min)" autocomplete="off" />
-        </div>
-
         <div class="form-actions">
-          <button class="btn-cocoa-outline" id="btnCancelConfig" type="button">Cancelar</button>
-          <button class="btn-electric inline" id="btnSaveConfig" type="submit">Salvar e Atualizar</button>
+          <button class="btn-outline" id="btnCancelConfig" type="button">Cancelar</button>
+          <button class="btn-primary" id="btnSaveConfig" type="submit">Salvar e Atualizar</button>
         </div>
       </form>
     </div>
@@ -322,8 +286,8 @@
   <div class="modal-backdrop" id="historyModal" hidden>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle">
       <div class="modal-header">
-        <h2 id="historyModalTitle">Histórico de Sincronizações (15 em 15 min)</h2>
-        <button class="btn-cocoa-sm" id="btnCloseHistory" type="button">Fechar</button>
+        <h2 id="historyModalTitle">Histórico de Sincronizações</h2>
+        <button class="btn-ghost" id="btnCloseHistory" type="button">Fechar</button>
       </div>
       <div class="modal-body">
         <div class="sheet-scroll">
