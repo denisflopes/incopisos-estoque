@@ -3,7 +3,8 @@ const isStaticMode = () => document.body?.dataset?.mode === "static";
 const state = {
   tab: "editorial", // editorial | bento | table
   search: "",
-  previsao: "all",
+  referencia: "all", // all | EXTRA | COMERCIAL
+  previsao: "all", // all | ready | forecast
   sortBy: "produto",
   sortDir: "asc",
   status: null,
@@ -27,6 +28,37 @@ function esc(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function normalizeRef(ref, qualidade = "") {
+  const r = String(ref || "").trim().toUpperCase();
+  if (r && r !== "TODOS") {
+    if (r.includes("COM") || r.includes("CIAL") || r === "C" || r === "B") return "COMERCIAL";
+    if (r.includes("EXTRA") || r === "A") return "EXTRA";
+    return r;
+  }
+  const q = String(qualidade || "").trim().toUpperCase();
+  if (q === "A" || q === "EXTRA" || q === "EXT") return "EXTRA";
+  if (q === "C" || q === "B" || q.includes("COM") || q.includes("CIAL")) return "COMERCIAL";
+  return q;
+}
+
+function renderRefBadge(ref, qualidade = "") {
+  const norm = normalizeRef(ref, qualidade);
+  if (!norm) return "";
+  const cls =
+    norm === "EXTRA"
+      ? "ref-extra"
+      : norm === "COMERCIAL"
+        ? "ref-comercial"
+        : "ref-other";
+  const label =
+    norm === "EXTRA"
+      ? "Extra"
+      : norm === "COMERCIAL"
+        ? "Comercial"
+        : norm;
+  return `<span class="ref-badge ${cls}">${esc(label)}</span>`;
 }
 
 function formatDateTimeBR(iso) {
@@ -70,19 +102,19 @@ function updateCountdown() {
 
   const latest = st.latest_run;
   const lastStr = latest?.finished_at
-    ? `Atualizado: ${formatDateTimeBR(latest.finished_at)}`
-    : "Sem coleta ainda";
+    ? formatDateTimeBR(latest.finished_at)
+    : "Sem coleta";
 
   let nextStr = `Ciclo ${st.interval_minutes}m`;
   if (isStaticMode()) {
-    nextStr = `Automático na nuvem · ${st.interval_minutes} min`;
+    nextStr = `A cada ${st.interval_minutes} min`;
   } else if (st.next_sync_at) {
     const diffMs = new Date(st.next_sync_at).getTime() - Date.now();
     if (diffMs > 0) {
       const totalSec = Math.floor(diffMs / 1000);
       const mm = String(Math.floor(totalSec / 60)).padStart(2, "0");
       const ss = String(totalSec % 60).padStart(2, "0");
-      nextStr = `Próxima em ${mm}:${ss}`;
+      nextStr = `Próx. ${mm}:${ss}`;
     } else {
       nextStr = "Sincronizando...";
     }
@@ -95,11 +127,17 @@ function renderStatus(st) {
 
   const f = st.filters || {};
   const rep = st.latest_run?.representante || "";
+  const refText = (f.referencia || "EXTRA,COMERCIAL")
+    .split(/[,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(" & ");
+
   document.getElementById("activeFilters").innerHTML = `
-    <span class="stamp">REF: <strong>${esc(f.referencia || "EXTRA")}</strong></span>
-    <span class="stamp">TAM: <strong>${esc(f.tamanho || "Todos")}</strong></span>
-    <span class="stamp">MARCA: <strong>${esc(f.marca || "INCOPISOS")}</strong></span>
-    ${rep ? `<span class="stamp stamp-dark">${esc(rep)}</span>` : ""}
+    <span>Ref: <strong>${esc(refText)}</strong></span>
+    <span aria-hidden="true">·</span>
+    <span>Marca: <strong>${esc(f.marca || "INCOPISOS")}</strong></span>
+    ${rep ? `<span aria-hidden="true">·</span><span>${esc(rep)}</span>` : ""}
   `;
 
   const dot = document.getElementById("pulseDot");
@@ -108,43 +146,43 @@ function renderStatus(st) {
   const spinner = document.getElementById("syncSpinner");
   const btnSyncText = document.getElementById("btnSyncText");
 
-  dot.className = "pulse-dot";
+  dot.className = "status-dot";
   if (isStaticMode()) {
-    badge.textContent = `Online · Atualização ${st.interval_minutes} min`;
+    badge.textContent = "Online";
     btnSync.disabled = false;
     spinner.hidden = true;
-    btnSyncText.textContent = "Recarregar Dados";
+    btnSyncText.textContent = "Recarregar";
   } else if (st.is_syncing) {
     dot.classList.add("syncing");
-    badge.textContent = "Coletando portal e imagens...";
+    badge.textContent = "Coletando portal...";
     btnSync.disabled = true;
     spinner.hidden = false;
     btnSyncText.textContent = "Atualizando...";
   } else {
     btnSync.disabled = false;
     spinner.hidden = true;
-    btnSyncText.textContent = "Atualizar Agora";
+    btnSyncText.textContent = "Atualizar";
 
     if (st.last_attempt?.status === "error") {
       dot.classList.add("error");
-      badge.textContent = "Erro na última coleta";
+      badge.textContent = "Erro na coleta";
     } else if (st.latest_run?.status === "demo") {
-      badge.textContent = "Modo Demonstração";
+      badge.textContent = "Demonstração";
     } else if (st.latest_run?.status === "success") {
-      badge.textContent = "Conectado · Automático 15 min";
+      badge.textContent = "Conectado";
     } else {
-      badge.textContent = "Aguardando coleta";
+      badge.textContent = "Aguardando";
     }
   }
 
   const banners = [];
-  if (!st.has_credentials) {
+  if (!st.has_credentials && !isStaticMode()) {
     banners.push(`
       <div class="banner banner-info">
         <div>
-          <strong>Modo demonstração ativo:</strong> configure seu usuário e senha do portal Incopisos para ativar a coleta automática a cada ${st.interval_minutes} minutos e baixar as fotos reais dos pisos.
+          <strong>Modo demonstração:</strong> configure o usuário e senha do portal Incopisos para coletar os dados reais (Extra e Comercial) automaticamente a cada ${st.interval_minutes} minutos.
         </div>
-        <button class="btn-electric inline" id="btnBannerConfig" type="button">Configurar Login</button>
+        <button class="btn-primary" id="btnBannerConfig" type="button">Configurar Login</button>
       </div>
     `);
   }
@@ -153,7 +191,7 @@ function renderStatus(st) {
     banners.push(`
       <div class="banner banner-error">
         <div>
-          <strong>Última tentativa falhou (${formatDateTimeBR(st.last_attempt.finished_at)}):</strong>
+          <strong>Última coleta falhou (${formatDateTimeBR(st.last_attempt.finished_at)}):</strong>
           ${esc(st.last_attempt.error_message)}
         </div>
       </div>
@@ -167,40 +205,86 @@ function renderStatus(st) {
   updateCountdown();
 }
 
-/* ---------- KPI & Stock Rendering ---------- */
+/* ---------- KPI & Reference Counts ---------- */
 
-function renderKPIs(run, fsum) {
-  if (run) {
+function renderReferenceCounts(counts) {
+  if (!counts) return;
+  document.getElementById("refCountAll").textContent = fmtInt.format(counts.all ?? 0);
+  document.getElementById("refCountExtra").textContent = fmtInt.format(counts.EXTRA ?? 0);
+  document.getElementById("refCountComercial").textContent = fmtInt.format(counts.COMERCIAL ?? 0);
+}
+
+function plural(n, singular, pluralWord) {
+  return `${fmtInt.format(n)} ${n === 1 ? singular : pluralWord}`;
+}
+
+function renderKPIs(run, fsum, refCounts) {
+  renderReferenceCounts(refCounts);
+
+  const isFiltered =
+    state.referencia !== "all" || state.previsao !== "all" || state.search.trim() !== "";
+
+  const scopeLabel =
+    state.referencia === "EXTRA"
+      ? "Estoque · Extra"
+      : state.referencia === "COMERCIAL"
+        ? "Estoque · Comercial"
+        : "Estoque Total";
+  document.getElementById("kpiScopeLabel").textContent = scopeLabel;
+
+  if (isFiltered && fsum) {
+    const rows = fsum.rows || 0;
+    const forecastRows = fsum.forecast_rows || 0;
+    const readyRows = Math.max(0, rows - forecastRows);
+    document.getElementById("kpiTotalM2").textContent = `${fmtNum.format(fsum.total_metragem || 0)} m²`;
+    document.getElementById("kpiTotalRows").textContent = `${plural(rows, "lote", "lotes")} no filtro`;
+    document.getElementById("kpiReadyM2").textContent = `${fmtNum.format(fsum.ready_metragem || 0)} m²`;
+    document.getElementById("kpiReadyRows").textContent = plural(readyRows, "lote", "lotes");
+    document.getElementById("kpiForecastM2").textContent = `${fmtNum.format(fsum.forecast_metragem || 0)} m²`;
+    document.getElementById("kpiForecastRows").textContent = plural(forecastRows, "lote", "lotes");
+    document.getElementById("kpiUniqueSkus").textContent = fmtInt.format(fsum.unique_products ?? 0);
+    document.getElementById("kpiMergedInfo").textContent =
+      state.referencia === "all" ? "Filtro ativo" : `Ref. ${state.referencia}`;
+  } else if (run) {
     document.getElementById("kpiTotalM2").textContent = `${fmtNum.format(run.total_metragem)} m²`;
     document.getElementById("kpiTotalRows").textContent =
-      `${fmtInt.format(run.grouped_rows)} linhas tratadas (de ${fmtInt.format(run.raw_rows)})`;
+      `${plural(run.grouped_rows, "lote", "lotes")} (de ${plural(run.raw_rows, "linha", "linhas")})`;
 
     document.getElementById("kpiReadyM2").textContent = `${fmtNum.format(run.ready_metragem)} m²`;
     const readyRows = Math.max(0, run.grouped_rows - run.forecast_rows);
-    document.getElementById("kpiReadyRows").textContent = `${fmtInt.format(readyRows)} lotes`;
+    document.getElementById("kpiReadyRows").textContent = plural(readyRows, "lote", "lotes");
 
     document.getElementById("kpiForecastM2").textContent = `${fmtNum.format(run.forecast_metragem)} m²`;
-    document.getElementById("kpiForecastRows").textContent = `${fmtInt.format(run.forecast_rows)} linhas`;
+    document.getElementById("kpiForecastRows").textContent = plural(run.forecast_rows, "lote", "lotes");
 
     document.getElementById("kpiUniqueSkus").textContent = fmtInt.format(run.unique_products ?? 0);
+    const extraCount = refCounts?.EXTRA ?? 0;
+    const comCount = refCounts?.COMERCIAL ?? 0;
     document.getElementById("kpiMergedInfo").textContent =
-      run.merged_duplicates > 0
-        ? `${fmtInt.format(run.merged_duplicates)} idênticas somadas`
-        : "0 duplicadas idênticas";
+      `${fmtInt.format(extraCount)} Extra · ${fmtInt.format(comCount)} Comercial`;
+  }
 
-    const callout = document.getElementById("forecastCallout");
-    if (run.forecast_rows > 0) {
-      callout.hidden = false;
-      document.getElementById("forecastCalloutMsg").textContent =
-        `${fmtInt.format(run.forecast_rows)} lotes (${fmtNum.format(run.forecast_metragem)} m²) possuem data de previsão em destaque.`;
-    } else {
-      callout.hidden = true;
-    }
+  const forecastRowsForCallout = isFiltered
+    ? (fsum?.forecast_rows ?? 0)
+    : (run?.forecast_rows ?? 0);
+  const forecastM2ForCallout = isFiltered
+    ? (fsum?.forecast_metragem ?? 0)
+    : (run?.forecast_metragem ?? 0);
+
+  const callout = document.getElementById("forecastCallout");
+  if (forecastRowsForCallout > 0) {
+    callout.hidden = false;
+    document.getElementById("forecastCalloutMsg").textContent =
+      `${plural(forecastRowsForCallout, "lote", "lotes")} (${fmtNum.format(forecastM2ForCallout)} m²) com previsão de produção.`;
+  } else {
+    callout.hidden = true;
   }
 
   document.getElementById("filteredCounter").textContent =
-    `${fmtInt.format(fsum.rows || 0)} itens exibidos · ${fmtNum.format(fsum.total_metragem || 0)} m²`;
+    `${plural(fsum?.rows || 0, "lote", "lotes")} · ${fmtNum.format(fsum?.total_metragem || 0)} m²`;
 }
+
+/* ---------- Views ---------- */
 
 function renderEditorialView(items) {
   const container = document.getElementById("editorialList");
@@ -215,54 +299,51 @@ function renderEditorialView(items) {
         ? `<img src="${esc(item.image_url)}" alt="${esc(item.produto)}" loading="lazy" />`
         : `<span class="tag-thumb-fallback">${esc((item.codigo || "PISO").slice(0, 4))}</span>`;
 
-      const photoHint = item.image_url ? `<span class="photo-hint">● Ver foto</span>` : "";
+      const refBadge = renderRefBadge(item.referencia, item.qualidade);
 
-      const forecastHtml = item.tem_previsao
-        ? `<div class="forecast-pill-inline" title="${esc(item.observacao_previsao)}">
-             ⚠ PREVISÃO: ${esc(item.previsao_producao)}
-             <small>· sujeito a alteração diária</small>
-           </div>`
-        : `<span class="ready-inline">● Pronta entrega</span>`;
+      const specs = [
+        item.bitola ? `<span class="spec-item"><span>Bit</span>${esc(item.bitola)}</span>` : "",
+        item.tonalidade ? `<span class="spec-item"><span>Ton</span>${esc(item.tonalidade)}</span>` : "",
+        item.lote ? `<span class="spec-item"><span>Lote</span>${esc(item.lote)}</span>` : "",
+        item.ean ? `<span class="spec-item"><span>EAN</span>${esc(item.ean)}</span>` : "",
+      ].filter(Boolean);
+
+      const statusHtml = item.tem_previsao
+        ? `<span class="forecast-pill" title="${esc(item.observacao_previsao)}">Previsão ${esc(item.previsao_producao)}</span>`
+        : `<span class="ready-label">Pronta entrega</span>`;
 
       const mergedHtml =
         item.linhas_agrupadas > 1
-          ? `<span class="merged-pill" title="Metragem somada de ${item.linhas_agrupadas} linhas idênticas">∑ ${item.linhas_agrupadas} linhas</span>`
+          ? `<span class="merged-pill" title="Metragem somada de ${item.linhas_agrupadas} linhas idênticas">∑ ${item.linhas_agrupadas}</span>`
           : "";
 
       return `
-        <article class="ledger-card ${item.tem_previsao ? "is-forecast" : ""}">
+        <article class="ledger-row ${item.tem_previsao ? "is-forecast" : ""}">
           <button
             type="button"
-            class="product-tag"
+            class="product-trigger"
             data-specimen-type="item"
             data-specimen-idx="${idx}"
-            title="Passe o mouse para prévia da imagem · Clique para ampliar"
+            title="Passe o mouse para prévia · Clique para detalhes"
           >
             <div class="tag-thumb">${thumbHtml}</div>
             <div class="tag-copy">
               <div class="tag-top-line">
-                <span class="sku-chip">${esc(item.codigo)}</span>
-                ${photoHint}
+                <span class="sku-code">${esc(item.codigo)}</span>
+                ${refBadge}
               </div>
               <span class="tag-title">${esc(item.produto)}</span>
             </div>
           </button>
 
           <div class="ledger-specs">
-            <div class="spec-chips">
-              ${item.qualidade ? `<span class="spec-pill"><b>REF</b>${esc(item.qualidade)}</span>` : ""}
-              ${item.bitola ? `<span class="spec-pill"><b>BIT</b>${esc(item.bitola)}</span>` : ""}
-              ${item.tonalidade ? `<span class="spec-pill"><b>TON</b>${esc(item.tonalidade)}</span>` : ""}
-              ${item.lote ? `<span class="spec-pill"><b>LOTE</b>${esc(item.lote)}</span>` : ""}
-              ${item.ean ? `<span class="spec-pill"><b>EAN</b>${esc(item.ean)}</span>` : ""}
-            </div>
-            ${forecastHtml}
+            <div class="spec-line">${specs.join("")}</div>
+            <div class="ledger-status-row">${statusHtml}</div>
           </div>
 
           <div class="ledger-metric">
-            <span class="metric-number">${fmtNum.format(item.metragem)}</span>
-            <span class="metric-unit">m² em estoque</span>
-            ${mergedHtml}
+            <span class="metric-number">${fmtNum.format(item.metragem)} m²</span>
+            ${mergedHtml || `<span class="metric-unit">${esc(item.qualidade ? `Classe ${item.qualidade}` : "em estoque")}</span>`}
           </div>
         </article>
       `;
@@ -283,9 +364,11 @@ function renderTableView(items) {
         ? `<img class="mini-dot-thumb" src="${esc(item.image_url)}" alt="" loading="lazy" />`
         : "";
 
+      const refBadge = renderRefBadge(item.referencia, item.qualidade);
+
       const prevCell = item.tem_previsao
-        ? `<span class="forecast-pill-inline" title="${esc(item.observacao_previsao)}">⚠ ${esc(item.previsao_producao)}</span>`
-        : `<span class="ready-inline">Pronta entrega</span>`;
+        ? `<span class="forecast-pill" title="${esc(item.observacao_previsao)}">${esc(item.previsao_producao)}</span>`
+        : `<span class="ready-label">Pronta entrega</span>`;
 
       const mergedBadge =
         item.linhas_agrupadas > 1
@@ -306,13 +389,13 @@ function renderTableView(items) {
               <span>${esc(item.produto)}</span>
             </button>
           </td>
+          <td class="center">${refBadge || esc(item.qualidade)}</td>
           <td class="mono">${esc(item.ean)}</td>
           <td>${prevCell}</td>
-          <td class="center mono">${esc(item.qualidade)}</td>
           <td class="center mono">${esc(item.bitola)}</td>
           <td class="center mono">${esc(item.tonalidade)}</td>
           <td class="mono">${esc(item.lote)}</td>
-          <td class="num"><strong>${fmtNum.format(item.metragem)}</strong>${mergedBadge}</td>
+          <td class="num mono"><strong>${fmtNum.format(item.metragem)}</strong>${mergedBadge}</td>
         </tr>
       `;
     })
@@ -331,29 +414,36 @@ function renderBentoView(products) {
       const hasPrev = p.lotes_com_previsao > 0;
       const mediaHtml = p.image_url
         ? `<img src="${esc(p.image_url)}" alt="${esc(p.produto)}" loading="lazy" />`
-        : `<div class="bento-media-empty">SEM IMAGEM EM CACHE</div>`;
+        : `<div class="bento-media-empty">Sem imagem em cache</div>`;
+
+      const refBadge = renderRefBadge(p.referencia, p.qualidade);
 
       return `
-        <article class="bento-card ${hasPrev ? "has-forecast" : ""}">
+        <article class="bento-card">
           <div
             class="bento-media"
             data-specimen-type="product"
             data-specimen-idx="${idx}"
-            title="Passe o mouse para prévia · Clique para ampliar"
+            title="Clique para ampliar detalhes"
           >
             ${mediaHtml}
-            <span class="bento-sku-badge">${esc(p.codigo)}</span>
-            ${hasPrev ? `<span class="bento-forecast-badge">⚠ ${esc(p.datas_previsao[0] || "PREVISÃO")}</span>` : ""}
+            <div class="bento-top-badges">
+              <span class="bento-sku-badge">${esc(p.codigo)}</span>
+              ${hasPrev ? `<span class="forecast-pill">${esc(p.datas_previsao[0] || "Previsão")}</span>` : ""}
+            </div>
           </div>
           <div class="bento-body">
+            <div class="bento-head-line">
+              ${refBadge}
+              <span class="bento-lots">${fmtInt.format(p.qtd_lotes)} ${p.qtd_lotes === 1 ? "lote" : "lotes"}</span>
+            </div>
             <h3 class="bento-title">${esc(p.produto)}</h3>
             <div class="bento-metrics">
               <span class="bento-total">${fmtNum.format(p.metragem_total)} m²</span>
-              <span class="bento-lots">${fmtInt.format(p.qtd_lotes)} lotes</span>
+              <button class="bento-filter-link" data-filter-sku="${esc(p.codigo)}" type="button">Ver lotes →</button>
             </div>
             <div class="bento-foot">
-              <span class="mono">${hasPrev ? `Prev.: ${fmtNum.format(p.metragem_previsao)} m²` : "100% Pronta entrega"}</span>
-              <button class="bento-filter-link" data-filter-sku="${esc(p.codigo)}" type="button">Ver lotes →</button>
+              <span class="mono">${hasPrev ? `Prev.: ${fmtNum.format(p.metragem_previsao)} m²` : "Pronta entrega"}</span>
             </div>
           </div>
         </article>
@@ -362,7 +452,7 @@ function renderBentoView(products) {
     .join("");
 }
 
-/* ---------- Hover Specimen Popover + Rail Preview + Lightbox ---------- */
+/* ---------- Hover Specimen Popover & Lightbox ---------- */
 
 function getSpecimenRecord(type, idx) {
   if (type === "product") {
@@ -372,6 +462,8 @@ function getSpecimenRecord(type, idx) {
       codigo: p.codigo,
       produto: p.produto,
       ean: p.ean,
+      referencia: normalizeRef(p.referencia, p.qualidade),
+      qualidade: p.qualidade || "",
       image_url: p.image_url,
       produto_url: p.produto_url,
       metragem: p.metragem_total,
@@ -379,9 +471,8 @@ function getSpecimenRecord(type, idx) {
       previsao_producao: (p.datas_previsao || []).join(", "),
       observacao_previsao:
         p.lotes_com_previsao > 0
-          ? `PREVISÃO DE PRODUÇÃO: ${(p.datas_previsao || []).join(", ")} (${fmtNum.format(p.metragem_previsao)} m²)`
+          ? `Previsão de produção: ${(p.datas_previsao || []).join(", ")} (${fmtNum.format(p.metragem_previsao)} m²)`
           : "",
-      qualidade: "",
       bitola: "",
       tonalidade: "",
       lote: `${p.qtd_lotes} lotes`,
@@ -390,33 +481,13 @@ function getSpecimenRecord(type, idx) {
   return state.items[idx] || null;
 }
 
-function updateRailSpecimen(rec) {
-  if (!rec) return;
-  const img = document.getElementById("railSpecImg");
-  const placeholder = document.getElementById("railSpecPlaceholder");
-  document.getElementById("railSpecCode").textContent = rec.codigo || "SKU";
-  document.getElementById("railSpecName").textContent = rec.produto || "";
-  document.getElementById("railSpecMeta").textContent =
-    `${fmtNum.format(rec.metragem)} m² · ${rec.lote ? `Lote ${rec.lote}` : "Estoque"}`;
-
-  if (rec.image_url) {
-    img.src = rec.image_url;
-    img.alt = rec.produto;
-    img.hidden = false;
-    placeholder.hidden = true;
-  } else {
-    img.hidden = true;
-    placeholder.hidden = false;
-  }
-}
-
 function positionHoverCard(clientX, clientY) {
   const card = document.getElementById("hoverSpecimen");
   if (card.hidden) return;
   const pad = 18;
   const rect = card.getBoundingClientRect();
-  const w = rect.width || 310;
-  const h = rect.height || 340;
+  const w = rect.width || 292;
+  const h = rect.height || 310;
 
   let left = clientX + pad;
   let top = clientY - 24;
@@ -437,18 +508,18 @@ function positionHoverCard(clientX, clientY) {
 
 function showHoverSpecimen(rec, clientX, clientY) {
   if (!rec) return;
-  updateRailSpecimen(rec);
 
   const card = document.getElementById("hoverSpecimen");
   const img = document.getElementById("hoverSpecImg");
   const empty = document.getElementById("hoverSpecEmpty");
 
+  const refNorm = normalizeRef(rec.referencia, rec.qualidade);
   document.getElementById("hoverSpecSku").textContent = rec.codigo || "";
   document.getElementById("hoverSpecTitle").textContent = rec.produto || "";
 
   const metaChips = [
     `<span>${fmtNum.format(rec.metragem)} m²</span>`,
-    rec.qualidade ? `<span>Ref ${esc(rec.qualidade)}</span>` : "",
+    refNorm ? `<span>${esc(refNorm)}</span>` : "",
     rec.bitola ? `<span>Bit ${esc(rec.bitola)}</span>` : "",
     rec.tonalidade ? `<span>Ton ${esc(rec.tonalidade)}</span>` : "",
     rec.lote ? `<span>Lote ${esc(rec.lote)}</span>` : "",
@@ -458,7 +529,7 @@ function showHoverSpecimen(rec, clientX, clientY) {
   const fBox = document.getElementById("hoverSpecForecast");
   if (rec.tem_previsao) {
     fBox.hidden = false;
-    fBox.textContent = `⚠ Previsão de Produção: ${rec.previsao_producao}`;
+    fBox.textContent = `Previsão de produção: ${rec.previsao_producao}`;
   } else {
     fBox.hidden = true;
   }
@@ -484,7 +555,20 @@ function hideHoverSpecimen() {
 function openLightbox(rec) {
   if (!rec) return;
   hideHoverSpecimen();
+
+  const refNorm = normalizeRef(rec.referencia, rec.qualidade);
   document.getElementById("lightboxSku").textContent = rec.codigo || "SKU";
+  const lbRef = document.getElementById("lightboxRef");
+  if (refNorm) {
+    lbRef.hidden = false;
+    lbRef.className = `ref-badge ${
+      refNorm === "EXTRA" ? "ref-extra" : refNorm === "COMERCIAL" ? "ref-comercial" : "ref-other"
+    }`;
+    lbRef.textContent = refNorm === "EXTRA" ? "Extra" : refNorm === "COMERCIAL" ? "Comercial" : refNorm;
+  } else {
+    lbRef.hidden = true;
+  }
+
   document.getElementById("lightboxTitle").textContent = rec.produto || "Amostra";
 
   const img = document.getElementById("lightboxImg");
@@ -502,17 +586,17 @@ function openLightbox(rec) {
   const fBox = document.getElementById("lightboxForecast");
   if (rec.tem_previsao) {
     fBox.hidden = false;
-    fBox.textContent = rec.observacao_previsao || `⚠ PREVISÃO DE PRODUÇÃO: ${rec.previsao_producao}`;
+    fBox.textContent = rec.observacao_previsao || `Previsão de produção: ${rec.previsao_producao}`;
   } else {
     fBox.hidden = true;
   }
 
   const specs = [
     ["Metragem", `${fmtNum.format(rec.metragem)} m²`],
+    ["Referência", refNorm ? `${refNorm}${rec.qualidade ? ` (${rec.qualidade})` : ""}` : (rec.qualidade || "—")],
     ["Código", rec.codigo || "—"],
     ["EAN", rec.ean || "—"],
     ["Lote", rec.lote || "—"],
-    ["Referência", rec.qualidade || "—"],
     ["Bitola / Ton.", [rec.bitola, rec.tonalidade].filter(Boolean).join(" / ") || "—"],
   ];
   document.getElementById("lightboxSpecs").innerHTML = specs
@@ -535,12 +619,26 @@ function openLightbox(rec) {
 
 /* ---------- Client-Side Filtering (Static Cloud Mode) ---------- */
 
+function computeRefCounts(allItems) {
+  const counts = { all: allItems.length, EXTRA: 0, COMERCIAL: 0 };
+  for (const item of allItems) {
+    const r = normalizeRef(item.referencia, item.qualidade);
+    if (r) counts[r] = (counts[r] || 0) + 1;
+  }
+  return counts;
+}
+
 function filterStaticData() {
   const raw = state.staticRaw;
   if (!raw) return;
 
+  const allItems = raw.items || [];
+  const refCounts = computeRefCounts(allItems);
+
   const q = state.search.trim().toLowerCase();
-  const filteredItems = (raw.items || []).filter((i) => {
+  const filteredItems = allItems.filter((i) => {
+    const itemRef = normalizeRef(i.referencia, i.qualidade);
+    if (state.referencia !== "all" && itemRef !== state.referencia) return false;
     if (state.previsao === "forecast" && !i.tem_previsao) return false;
     if (state.previsao === "ready" && i.tem_previsao) return false;
     if (!q) return true;
@@ -548,6 +646,8 @@ function filterStaticData() {
       i.codigo,
       i.produto,
       i.ean,
+      itemRef,
+      i.qualidade,
       i.lote,
       i.tonalidade,
       i.bitola,
@@ -561,16 +661,17 @@ function filterStaticData() {
   const dir = state.sortDir === "desc" ? -1 : 1;
   const col = state.sortBy;
   filteredItems.sort((a, b) => {
+    if (col === "metragem") {
+      return (Number(a.metragem || 0) - Number(b.metragem || 0)) * dir;
+    }
     let va;
     let vb;
-    if (col === "metragem") {
-      va = Number(a.metragem || 0);
-      vb = Number(b.metragem || 0);
-      return (va - vb) * dir;
-    }
     if (col === "previsao_producao") {
       va = a.previsao_iso || "9999-12-31";
       vb = b.previsao_iso || "9999-12-31";
+    } else if (col === "referencia") {
+      va = normalizeRef(a.referencia, a.qualidade).toLowerCase();
+      vb = normalizeRef(b.referencia, b.qualidade).toLowerCase();
     } else {
       va = String(a[col] || "").toLowerCase();
       vb = String(b[col] || "").toLowerCase();
@@ -581,11 +682,23 @@ function filterStaticData() {
   });
 
   const totalM2 = filteredItems.reduce((acc, i) => acc + Number(i.metragem || 0), 0);
+  const forecastItems = filteredItems.filter((i) => i.tem_previsao);
+  const forecastM2 = forecastItems.reduce((acc, i) => acc + Number(i.metragem || 0), 0);
+  const uniqueSkus = new Set(filteredItems.map((i) => i.codigo).filter(Boolean)).size;
+
   state.items = filteredItems;
-  renderKPIs(raw.run, {
-    rows: filteredItems.length,
-    total_metragem: Math.round(totalM2 * 100) / 100,
-  });
+  renderKPIs(
+    raw.run,
+    {
+      rows: filteredItems.length,
+      unique_products: uniqueSkus,
+      total_metragem: Math.round(totalM2 * 100) / 100,
+      ready_metragem: Math.round((totalM2 - forecastM2) * 100) / 100,
+      forecast_metragem: Math.round(forecastM2 * 100) / 100,
+      forecast_rows: forecastItems.length,
+    },
+    refCounts
+  );
 
   if (state.tab === "editorial") {
     renderEditorialView(state.items);
@@ -593,15 +706,14 @@ function filterStaticData() {
     renderTableView(state.items);
   } else if (state.tab === "bento") {
     state.products = (raw.products || []).filter((p) => {
+      const pRef = normalizeRef(p.referencia, p.qualidade);
+      if (state.referencia !== "all" && pRef !== state.referencia) return false;
+      if (state.previsao === "forecast" && !(p.lotes_com_previsao > 0)) return false;
+      if (state.previsao === "ready" && !(p.metragem_pronta > 0)) return false;
       if (!q) return true;
-      return `${p.codigo} ${p.produto} ${p.ean}`.toLowerCase().includes(q);
+      return `${p.codigo} ${p.produto} ${p.ean} ${pRef}`.toLowerCase().includes(q);
     });
     renderBentoView(state.products);
-  }
-
-  const firstWithImg = state.items.find((i) => i.image_url);
-  if (firstWithImg && document.getElementById("railSpecImg").hidden) {
-    updateRailSpecimen(firstWithImg);
   }
 }
 
@@ -619,7 +731,7 @@ async function loadStaticSnapshot(showFeedback = false) {
     });
     filterStaticData();
     if (showFeedback) {
-      showToast("Dados recarregados com a última atualização da nuvem!");
+      showToast("Dados recarregados com a última atualização.");
     }
   } catch (err) {
     console.error("Erro ao carregar stock.json:", err);
@@ -630,7 +742,7 @@ async function loadStaticSnapshot(showFeedback = false) {
   }
 }
 
-/* ---------- Data Fetching ---------- */
+/* ---------- Data Fetching (Backend API Mode) ---------- */
 
 async function loadData() {
   if (isStaticMode()) {
@@ -640,6 +752,7 @@ async function loadData() {
 
   const params = new URLSearchParams({
     search: state.search,
+    referencia: state.referencia,
     previsao: state.previsao,
     sort_by: state.sortBy,
     sort_dir: state.sortDir,
@@ -648,12 +761,18 @@ async function loadData() {
   const stockPromise = fetchJson(`/api/stock?${params.toString()}`);
   const prodPromise =
     state.tab === "bento"
-      ? fetchJson(`/api/products?${new URLSearchParams({ search: state.search }).toString()}`)
+      ? fetchJson(
+          `/api/products?${new URLSearchParams({
+            search: state.search,
+            referencia: state.referencia,
+            previsao: state.previsao,
+          }).toString()}`
+        )
       : Promise.resolve(null);
 
   const [stockData, prodData] = await Promise.all([stockPromise, prodPromise]);
   state.items = stockData.items || [];
-  renderKPIs(stockData.run, stockData.filtered_summary || {});
+  renderKPIs(stockData.run, stockData.filtered_summary || {}, stockData.reference_counts);
 
   if (state.tab === "editorial") {
     renderEditorialView(state.items);
@@ -662,12 +781,6 @@ async function loadData() {
   } else if (state.tab === "bento" && prodData) {
     state.products = prodData.products || [];
     renderBentoView(state.products);
-  }
-
-  // Show first item with image in the rail mini-preview by default
-  const firstWithImg = state.items.find((i) => i.image_url);
-  if (firstWithImg && document.getElementById("railSpecImg").hidden) {
-    updateRailSpecimen(firstWithImg);
   }
 }
 
@@ -695,7 +808,7 @@ async function refreshAll(forceReloadData = false) {
   }
 }
 
-/* ---------- Modals ---------- */
+/* ---------- Modals & Filter Helpers ---------- */
 
 function openConfigModal() {
   const modal = document.getElementById("configModal");
@@ -739,10 +852,10 @@ async function openHistoryModal() {
             <td class="mono">#${r.id}</td>
             <td>${formatDateTimeBR(r.started_at)}</td>
             <td><span class="status-pill-mini ${cls}">${esc(r.status)}</span></td>
-            <td class="num">${fmtInt.format(r.raw_rows)}</td>
-            <td class="num">${fmtInt.format(r.grouped_rows)}</td>
-            <td class="num">${fmtInt.format(r.merged_duplicates)}</td>
-            <td class="num">${fmtNum.format(r.total_metragem)}</td>
+            <td class="num mono">${fmtInt.format(r.raw_rows)}</td>
+            <td class="num mono">${fmtInt.format(r.grouped_rows)}</td>
+            <td class="num mono">${fmtInt.format(r.merged_duplicates)}</td>
+            <td class="num mono">${fmtNum.format(r.total_metragem)}</td>
             <td>${esc(detail)}</td>
           </tr>
         `;
@@ -763,14 +876,22 @@ function setActiveTab(tab) {
   document.getElementById("editorialView").hidden = tab !== "editorial";
   document.getElementById("bentoView").hidden = tab !== "bento";
   document.getElementById("tableView").hidden = tab !== "table";
-  document.getElementById("stockControlsBar").hidden = tab === "bento";
+  document.getElementById("sortControlsBar").hidden = tab === "bento";
   hideHoverSpecimen();
+  loadData();
+}
+
+function setReferenciaFilter(value) {
+  state.referencia = value;
+  document.querySelectorAll(".seg-btn[data-referencia]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.referencia === value);
+  });
   loadData();
 }
 
 function setPrevisaoFilter(value) {
   state.previsao = value;
-  document.querySelectorAll(".seg-chip").forEach((btn) => {
+  document.querySelectorAll(".seg-chip[data-previsao]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.previsao === value);
   });
   loadData();
@@ -792,23 +913,29 @@ function bindEvents() {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
 
+  // Referência switcher (Todas / Extra / Comercial)
+  document.querySelectorAll(".seg-btn[data-referencia]").forEach((btn) => {
+    btn.addEventListener("click", () => setReferenciaFilter(btn.dataset.referencia));
+  });
+
   // Search debounce
   let searchTimer = null;
   document.getElementById("searchInput").addEventListener("input", (e) => {
     state.search = e.target.value;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => loadData(), 160);
+    searchTimer = setTimeout(() => loadData(), 150);
   });
 
-  // Forecast filter pills
-  document.querySelectorAll(".seg-chip").forEach((btn) => {
+  // Availability filter pills
+  document.querySelectorAll(".seg-chip[data-previsao]").forEach((btn) => {
     btn.addEventListener("click", () => setPrevisaoFilter(btn.dataset.previsao));
   });
 
-  document.getElementById("btnFilterForecastQuick").addEventListener("click", () => {
-    if (state.tab === "bento") setActiveTab("editorial");
+  const toggleForecast = () => {
     setPrevisaoFilter(state.previsao === "forecast" ? "all" : "forecast");
-  });
+  };
+  document.getElementById("btnFilterForecastQuick").addEventListener("click", toggleForecast);
+  document.getElementById("kpiForecastCard").addEventListener("click", toggleForecast);
 
   // Sort controls
   const sortSelect = document.getElementById("sortBySelect");
@@ -846,10 +973,10 @@ function bindEvents() {
     });
   });
 
-  // Delegated Hover & Click on ANY product tag across all 3 views
-  const stage = document.querySelector(".butter-stage");
+  // Delegated Hover & Click on product triggers across all 3 views
+  const mainEl = document.querySelector(".main-container");
 
-  stage.addEventListener("mouseover", (e) => {
+  mainEl.addEventListener("mouseover", (e) => {
     const trigger = e.target.closest("[data-specimen-idx]");
     if (!trigger) return;
     const rec = getSpecimenRecord(
@@ -859,7 +986,7 @@ function bindEvents() {
     showHoverSpecimen(rec, e.clientX, e.clientY);
   });
 
-  stage.addEventListener("mousemove", (e) => {
+  mainEl.addEventListener("mousemove", (e) => {
     const trigger = e.target.closest("[data-specimen-idx]");
     if (trigger) {
       positionHoverCard(e.clientX, e.clientY);
@@ -868,9 +995,9 @@ function bindEvents() {
     }
   });
 
-  stage.addEventListener("mouseleave", hideHoverSpecimen);
+  mainEl.addEventListener("mouseleave", hideHoverSpecimen);
 
-  stage.addEventListener("click", (e) => {
+  mainEl.addEventListener("click", (e) => {
     const skuBtn = e.target.closest("[data-filter-sku]");
     if (skuBtn) {
       filterBySku(skuBtn.dataset.filterSku);
@@ -885,7 +1012,7 @@ function bindEvents() {
     openLightbox(rec);
   });
 
-  // Lightbox modal close & filter
+  // Lightbox modal
   const lbModal = document.getElementById("lightboxModal");
   document.getElementById("btnCloseLightbox").addEventListener("click", () => {
     lbModal.hidden = true;
@@ -905,7 +1032,7 @@ function bindEvents() {
     }
     try {
       const res = await fetchJson("/api/sync", { method: "POST" });
-      showToast(res.message || "Sincronização iniciada!");
+      showToast(res.message || "Sincronização iniciada.");
       refreshAll(false);
     } catch (err) {
       showToast(err.message, 6000);
@@ -920,6 +1047,7 @@ function bindEvents() {
     }
     const params = new URLSearchParams({
       search: state.search,
+      referencia: state.referencia,
       previsao: state.previsao,
     });
     window.location.href = `/api/export/${fmt}?${params.toString()}`;
@@ -956,7 +1084,7 @@ function bindEvents() {
         }),
       });
       configModal.hidden = true;
-      showToast(res.message || "Credenciais salvas!");
+      showToast(res.message || "Credenciais salvas.");
       refreshAll(false);
     } catch (err) {
       showToast(err.message, 6000);
@@ -987,10 +1115,8 @@ function bindEvents() {
 
 document.addEventListener("DOMContentLoaded", () => {
   if (isStaticMode()) {
-    // Hide local-only controls (no backend, no credentials on the public site!)
     document.getElementById("btnConfigLogin").hidden = true;
     document.getElementById("btnHistory").hidden = true;
-    document.querySelector(".rail-utils").style.gridTemplateColumns = "1fr 1fr";
     bindEvents();
     loadStaticSnapshot(false);
     setInterval(updateCountdown, 30000);

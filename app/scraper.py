@@ -10,6 +10,7 @@ from playwright.sync_api import Browser, Frame, Page, Playwright, sync_playwrigh
 
 from app.config import DEBUG_DIR, IMAGES_DIR, Settings
 from app.processor import (
+    infer_referencia,
     normalize_text,
     parse_report_html,
     process_stock_rows,
@@ -86,13 +87,28 @@ def _wait_quiet(page: Page, ms: int = 1200) -> None:
     page.wait_for_timeout(ms)
 
 
+def _option_candidates(target: str) -> list[str]:
+    """
+    Returns candidate option labels/values for a filter target.
+    In Portal Grupo Incopisos, the Comercial option in Referencia is labeled 'CIAL'.
+    """
+    norm = _norm_key(target)
+    if not norm:
+        return []
+    if norm in {"comercial", "cial", "com"}:
+        return ["CIAL", "COMERCIAL", "COM"]
+    if norm == "extra":
+        return ["EXTRA"]
+    return [target]
+
+
 def _select_option_smart(frame: Frame, select_el: Any, target: str) -> bool:
     """
     Selects an option in a <select> matching by value or visible label
-    (exact case/accent-insensitive first, then substring match).
+    (exact case/accent-insensitive first, then substring match, supporting aliases like COMERCIAL -> CIAL).
     """
-    target_norm = _norm_key(target)
-    if not target_norm:
+    candidates = [_norm_key(c) for c in _option_candidates(target) if _norm_key(c)]
+    if not candidates:
         return False
 
     options = select_el.evaluate(
@@ -105,17 +121,23 @@ def _select_option_smart(frame: Frame, select_el: Any, target: str) -> bool:
     )
 
     chosen = None
-    # 1. Exact match on text or value
-    for opt in options:
-        if _norm_key(opt["text"]) == target_norm or _norm_key(opt["value"]) == target_norm:
-            chosen = opt
+    # 1. Exact match on text or value across candidates
+    for cand in candidates:
+        for opt in options:
+            if _norm_key(opt["text"]) == cand or _norm_key(opt["value"]) == cand:
+                chosen = opt
+                break
+        if chosen is not None:
             break
 
-    # 2. Substring match on text or value
+    # 2. Substring match on text or value across candidates
     if chosen is None:
-        for opt in options:
-            if target_norm in _norm_key(opt["text"]) or target_norm in _norm_key(opt["value"]):
-                chosen = opt
+        for cand in candidates:
+            for opt in options:
+                if cand in _norm_key(opt["text"]) or cand in _norm_key(opt["value"]):
+                    chosen = opt
+                    break
+            if chosen is not None:
                 break
 
     if chosen is None:
@@ -139,11 +161,11 @@ def _find_select_by_hints(
     Finds a <select> across all pages and frames using 3 tiers:
     1. name/id attribute matching name_hints
     2. preceding/parent label text matching label_hints
-    3. an option matching option_hint
+    3. an option matching option_hint (or one of its aliases, e.g. COMERCIAL -> CIAL)
     """
     norm_labels = [_norm_key(h) for h in label_hints]
     norm_names = [_norm_key(h) for h in name_hints]
-    norm_opt = _norm_key(option_hint)
+    opt_candidates = [_norm_key(c) for c in _option_candidates(option_hint) if _norm_key(c)]
 
     candidates: list[tuple[int, Frame, Any]] = []
 
@@ -182,9 +204,12 @@ def _find_select_by_hints(
                 name_id = _norm_key(f"{info['name']} {info['id']}")
                 context = _norm_key(info["context"])
                 has_opt = any(
-                    norm_opt == _norm_key(o["text"])
-                    or norm_opt == _norm_key(o["value"])
-                    or (norm_opt and norm_opt in _norm_key(o["text"]))
+                    any(
+                        cand == _norm_key(o["text"])
+                        or cand == _norm_key(o["value"])
+                        or (cand and cand in _norm_key(o["text"]))
+                        for cand in opt_candidates
+                    )
                     for o in info["options"]
                 )
 
@@ -196,7 +221,7 @@ def _find_select_by_hints(
                     score += 30
 
                 # Must match at least label/name OR option
-                if score >= 30 and (has_opt or not norm_opt):
+                if score >= 30 and (has_opt or not opt_candidates):
                     candidates.append((score, frame, sel))
 
     if not candidates:
@@ -322,11 +347,51 @@ def _cache_product_images(context: Any, raw_items: list[dict[str, Any]]) -> int:
     return downloaded
 
 
+def _report_signature(parsed: dict[str, Any]) -> tuple[Any, ...]:
+    items = parsed.get("raw_items") or []
+    if not items:
+        return (0, "", "", "")
+    first = items[0]
+    last = items[-1]
+    return (
+        len(items),
+        first.get("codigo", ""),
+        first.get("qualidade", ""),
+        last.get("codigo", ""),
+        str(first.get("metragem", "")),
+        str(last.get("metragem", "")),
+    )
+
+
+def _select_estoque_report(context: Any, page: Page, settings: Settings) -> None:
+    logger.info("Selecionando relatório: %s", settings.filter_relatorio)
+    relatorio_match = _find_select_by_hints(
+        context.pages,
+        label_hints=["selecione um relatorio", "relatorio"],
+        name_hints=["relat", "report", "menu"],
+        option_hint=settings.filter_relatorio,
+    )
+    if not relatorio_match:
+        _save_debug_snapshot(page, "last_error")
+        raise PortalScrapeError(
+            "Dropdown 'Selecione um Relatório' não encontrado após o login. "
+            "Veja o print em data/debug/last_error.png."
+        )
+
+    rel_frame, rel_select = relatorio_match
+    if not _select_option_smart(rel_frame, rel_select, settings.filter_relatorio):
+        _save_debug_snapshot(page, "last_error")
+        raise PortalScrapeError(
+            f"Opção '{settings.filter_relatorio}' não encontrada no menu de relatórios."
+        )
+    _wait_quiet(page, 1800)
+
+
 def scrape_incopisos_stock(settings: Settings) -> dict[str, Any]:
     """
     Logs into Portal Grupo Incopisos, selects the Estoque report, applies filters
-    (Referencia=EXTRA, Tamanho=Todos, Marca=INCOPISOS), clicks Gerar Relatório,
-    and returns processed & grouped stock data.
+    for each configured Referencia (default: EXTRA and COMERCIAL, Tamanho=Todos,
+    Marca=INCOPISOS), clicks Gerar Relatório, and returns combined processed stock data.
     """
     if not settings.has_credentials:
         raise PortalScrapeError(
@@ -410,100 +475,178 @@ def scrape_incopisos_stock(settings: Settings) -> dict[str, Any]:
                 )
 
             # 2. Select "Estoque" in "Selecione um Relatório"
-            logger.info("Selecionando relatório: %s", settings.filter_relatorio)
-            relatorio_match = _find_select_by_hints(
-                context.pages,
-                label_hints=["selecione um relatorio", "relatorio"],
-                name_hints=["relat", "report", "menu"],
-                option_hint=settings.filter_relatorio,
-            )
-            if not relatorio_match:
-                _save_debug_snapshot(page, "last_error")
-                raise PortalScrapeError(
-                    "Dropdown 'Selecione um Relatório' não encontrado após o login. "
-                    "Veja o print em data/debug/last_error.png."
-                )
+            _select_estoque_report(context, page, settings)
 
-            rel_frame, rel_select = relatorio_match
-            if not _select_option_smart(rel_frame, rel_select, settings.filter_relatorio):
-                _save_debug_snapshot(page, "last_error")
-                raise PortalScrapeError(
-                    f"Opção '{settings.filter_relatorio}' não encontrada no menu de relatórios."
-                )
-            _wait_quiet(page, 1800)
+            # 3. Collect report for each configured Referencia (e.g., EXTRA, COMERCIAL)
+            referencias = settings.filter_referencias
+            all_raw_items: list[dict[str, Any]] = []
+            representante = ""
+            headers: list[str] = []
+            ref_counts: dict[str, int] = {}
+            prev_signature: tuple[Any, ...] | None = None
 
-            # 3. Apply filters: Referencia=EXTRA, Tamanho=Todos, Marca=INCOPISOS, Produto=""
-            filter_specs = [
-                (
-                    "Referencia",
-                    ["referencia", "ref."],
-                    ["referencia", "ref", "classe", "qualidade"],
-                    settings.filter_referencia,
-                ),
-                (
-                    "Tamanho",
-                    ["tamanho", "formato"],
-                    ["tamanho", "tam", "formato"],
-                    settings.filter_tamanho,
-                ),
-                (
-                    "Marca",
-                    ["marca", "linha"],
-                    ["marca", "fab", "brand"],
-                    settings.filter_marca,
-                ),
-            ]
+            for pass_idx, ref_value in enumerate(referencias):
+                ref_label = infer_referencia(ref_value, "")
+                if pass_idx > 0:
+                    # Close any popup windows created by the previous pass
+                    for extra_pg in list(context.pages):
+                        if extra_pg != page:
+                            try:
+                                extra_pg.close()
+                            except Exception:  # noqa: BLE001
+                                pass
 
-            for label, label_hints, name_hints, desired_val in filter_specs:
-                if not desired_val:
+                    # If filter form was replaced on the same page, return to it
+                    has_ref_select = _find_select_by_hints(
+                        context.pages,
+                        label_hints=["referencia", "ref."],
+                        name_hints=["referencia", "ref", "classe", "qualidade"],
+                        option_hint=ref_value,
+                    )
+                    if not has_ref_select:
+                        try:
+                            page.go_back(wait_until="domcontentloaded")
+                            _wait_quiet(page, 1400)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        has_ref_select = _find_select_by_hints(
+                            context.pages,
+                            label_hints=["referencia", "ref."],
+                            name_hints=["referencia", "ref", "classe", "qualidade"],
+                            option_hint=ref_value,
+                        )
+                        if not has_ref_select:
+                            _select_estoque_report(context, page, settings)
+
+                filter_specs = [
+                    (
+                        "Referencia",
+                        ["referencia", "ref."],
+                        ["referencia", "ref", "classe", "qualidade"],
+                        ref_value,
+                    ),
+                    (
+                        "Tamanho",
+                        ["tamanho", "formato"],
+                        ["tamanho", "tam", "formato"],
+                        settings.filter_tamanho,
+                    ),
+                    (
+                        "Marca",
+                        ["marca", "linha"],
+                        ["marca", "fab", "brand"],
+                        settings.filter_marca,
+                    ),
+                ]
+
+                ref_applied = True
+                for label, label_hints, name_hints, desired_val in filter_specs:
+                    if not desired_val:
+                        continue
+                    found = _find_select_by_hints(
+                        context.pages,
+                        label_hints=label_hints,
+                        name_hints=name_hints,
+                        option_hint=desired_val,
+                    )
+                    if not found:
+                        logger.warning("Filtro '%s' não encontrado para valor '%s'", label, desired_val)
+                        if label == "Referencia":
+                            ref_applied = False
+                        continue
+                    f_frame, f_sel = found
+                    ok = _select_option_smart(f_frame, f_sel, desired_val)
+                    if not ok:
+                        if label == "Referencia" and len(referencias) > 1:
+                            logger.warning(
+                                "Opção '%s' não disponível no filtro Referencia; pulando esta referência.",
+                                desired_val,
+                            )
+                            ref_applied = False
+                            break
+                        _save_debug_snapshot(page, "last_error")
+                        raise PortalScrapeError(
+                            f"Não foi possível selecionar '{desired_val}' no filtro '{label}'."
+                        )
+                    logger.info("Filtro %s = %s aplicado", label, desired_val)
+                    _wait_quiet(page, 900)
+
+                if not ref_applied:
+                    ref_counts[ref_label or ref_value] = 0
                     continue
-                found = _find_select_by_hints(
-                    context.pages,
-                    label_hints=label_hints,
-                    name_hints=name_hints,
-                    option_hint=desired_val,
-                )
-                if not found:
-                    logger.warning("Filtro '%s' não encontrado para valor '%s'", label, desired_val)
-                    continue
-                f_frame, f_sel = found
-                ok = _select_option_smart(f_frame, f_sel, desired_val)
-                if not ok:
+
+                # Optional Produto text filter
+                if settings.filter_produto:
+                    for pg in context.pages:
+                        for fr in pg.frames:
+                            prod_input = fr.locator(
+                                'input[name*="prod" i], input[id*="prod" i]'
+                            )
+                            if prod_input.count() > 0 and prod_input.first.is_visible():
+                                prod_input.first.fill(settings.filter_produto)
+                                break
+
+                pages_before = len(context.pages)
+                logger.info("Clicando em 'Gerar Relatório' (Referência=%s)...", ref_value)
+                if not _click_generate_button(context.pages):
                     _save_debug_snapshot(page, "last_error")
                     raise PortalScrapeError(
-                        f"Não foi possível selecionar '{desired_val}' no filtro '{label}'."
+                        "Botão 'Gerar Relatório' não encontrado. Veja data/debug/last_error.png."
                     )
-                logger.info("Filtro %s = %s aplicado", label, desired_val)
-                _wait_quiet(page, 900)
 
-            # Optional Produto text filter
-            if settings.filter_produto:
-                for pg in context.pages:
-                    for fr in pg.frames:
-                        prod_input = fr.locator(
-                            'input[name*="prod" i], input[id*="prod" i]'
-                        )
-                        if prod_input.count() > 0 and prod_input.first.is_visible():
-                            prod_input.first.fill(settings.filter_produto)
-                            break
+                # Wait for report table to render / update (same-page iframe or popup)
+                _wait_quiet(page, 2500)
+                parsed = _extract_best_report_from_pages(context.pages)
+                cur_sig = _report_signature(parsed)
 
-            # 4. Click "Gerar Relatório"
-            logger.info("Clicando em 'Gerar Relatório'...")
-            if not _click_generate_button(context.pages):
-                _save_debug_snapshot(page, "last_error")
-                raise PortalScrapeError(
-                    "Botão 'Gerar Relatório' não encontrado. Veja data/debug/last_error.png."
+                if (
+                    (not parsed["raw_items"] and pass_idx == 0)
+                    or (
+                        pass_idx > 0
+                        and prev_signature is not None
+                        and cur_sig == prev_signature
+                        and len(context.pages) == pages_before
+                    )
+                ):
+                    _wait_quiet(page, 4000)
+                    parsed = _extract_best_report_from_pages(context.pages)
+                    cur_sig = _report_signature(parsed)
+
+                # Avoid duplicating previous pass data if portal frame failed to refresh
+                if (
+                    pass_idx > 0
+                    and prev_signature is not None
+                    and cur_sig == prev_signature
+                    and len(context.pages) == pages_before
+                    and parsed["raw_items"]
+                ):
+                    logger.warning(
+                        "Tabela para Referência=%s permaneceu idêntica à anterior; ignorando duplicata.",
+                        ref_value,
+                    )
+                    ref_counts[ref_label or ref_value] = 0
+                    continue
+
+                prev_signature = cur_sig
+                if parsed["representante"] and not representante:
+                    representante = parsed["representante"]
+                if parsed["headers"] and not headers:
+                    headers = parsed["headers"]
+
+                pass_items = parsed["raw_items"]
+                for item in pass_items:
+                    item["referencia"] = infer_referencia(
+                        ref_value, item.get("qualidade", "")
+                    )
+                all_raw_items.extend(pass_items)
+                ref_counts[ref_label or ref_value] = len(pass_items)
+                logger.info(
+                    "Referência %s coletada: %d linhas brutas",
+                    ref_value,
+                    len(pass_items),
                 )
 
-            # Wait for report table to render (handle both same-page and popup)
-            _wait_quiet(page, 2500)
-            parsed = _extract_best_report_from_pages(context.pages)
-            if not parsed["raw_items"]:
-                # Give slow PHP report a bit more time
-                _wait_quiet(page, 4000)
-                parsed = _extract_best_report_from_pages(context.pages)
-
-            if not parsed["raw_items"]:
+            if not all_raw_items:
                 _save_debug_snapshot(page, "last_error")
                 raise PortalScrapeError(
                     "Relatório gerado, mas nenhuma linha de estoque foi encontrada na tabela. "
@@ -511,7 +654,7 @@ def scrape_incopisos_stock(settings: Settings) -> dict[str, Any]:
                 )
 
             # Cache unique ceramic tile preview images while authenticated session is active
-            _cache_product_images(context, parsed["raw_items"])
+            _cache_product_images(context, all_raw_items)
 
             # Save headers diagnostic (no sensitive info)
             try:
@@ -519,9 +662,10 @@ def scrape_incopisos_stock(settings: Settings) -> dict[str, Any]:
                 (DEBUG_DIR / "last_run_meta.json").write_text(
                     json.dumps(
                         {
-                            "representante": parsed["representante"],
-                            "headers": parsed["headers"],
-                            "raw_rows": len(parsed["raw_items"]),
+                            "representante": representante,
+                            "headers": headers,
+                            "raw_rows": len(all_raw_items),
+                            "references": ref_counts,
                             "elapsed_sec": round(time.monotonic() - started, 2),
                         },
                         ensure_ascii=False,
@@ -532,18 +676,19 @@ def scrape_incopisos_stock(settings: Settings) -> dict[str, Any]:
             except Exception:  # noqa: BLE001
                 pass
 
-            processed, raw_count, merged_duplicates = process_stock_rows(parsed["raw_items"])
+            processed, raw_count, merged_duplicates = process_stock_rows(all_raw_items)
             logger.info(
-                "Coleta concluída em %.1fs: %d linhas brutas -> %d linhas tratadas (%d somadas)",
+                "Coleta concluída em %.1fs: %d linhas brutas -> %d linhas tratadas (%d somadas) | refs=%s",
                 time.monotonic() - started,
                 raw_count,
                 len(processed),
                 merged_duplicates,
+                ref_counts,
             )
 
             return {
-                "representante": parsed["representante"],
-                "headers": parsed["headers"],
+                "representante": representante,
+                "headers": headers,
                 "items": processed,
                 "raw_rows": raw_count,
                 "merged_duplicates": merged_duplicates,

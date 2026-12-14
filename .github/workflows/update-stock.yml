@@ -45,7 +45,7 @@ jobs:
           PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
           PORTAL_SISTEMA: "PED"
           FILTER_RELATORIO: "Estoque"
-          FILTER_REFERENCIA: "EXTRA"
+          FILTER_REFERENCIA: "EXTRA,COMERCIAL"
           FILTER_TAMANHO: "Todos"
           FILTER_MARCA: "INCOPISOS"
           FILTER_PRODUTO: ""

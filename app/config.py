@@ -36,6 +36,21 @@ class Settings:
     def has_credentials(self) -> bool:
         return bool(self.portal_user.strip() and self.portal_password.strip())
 
+    @property
+    def filter_referencias(self) -> list[str]:
+        raw_parts = self.filter_referencia.replace(";", ",").split(",")
+        seen: set[str] = set()
+        result: list[str] = []
+        for part in raw_parts:
+            cleaned = " ".join(part.split()).strip()
+            if not cleaned:
+                continue
+            key = cleaned.upper()
+            if key not in seen:
+                seen.add(key)
+                result.append(cleaned)
+        return result or ["EXTRA", "COMERCIAL"]
+
 
 def _parse_bool(value: str | None, default: bool = True) -> bool:
     if value is None:
@@ -57,7 +72,7 @@ def load_settings() -> Settings:
         portal_password=os.getenv("PORTAL_PASSWORD", ""),
         portal_sistema=os.getenv("PORTAL_SISTEMA", "PED").strip() or "PED",
         filter_relatorio=os.getenv("FILTER_RELATORIO", "Estoque").strip() or "Estoque",
-        filter_referencia=os.getenv("FILTER_REFERENCIA", "EXTRA").strip() or "EXTRA",
+        filter_referencia=os.getenv("FILTER_REFERENCIA", "EXTRA,COMERCIAL").strip() or "EXTRA,COMERCIAL",
         filter_tamanho=os.getenv("FILTER_TAMANHO", "Todos").strip() or "Todos",
         filter_marca=os.getenv("FILTER_MARCA", "INCOPISOS").strip() or "INCOPISOS",
         filter_produto=os.getenv("FILTER_PRODUTO", "").strip(),

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.config import DATA_DIR, DB_PATH
+from app.processor import infer_referencia
 
 
 def utc_now_iso() -> str:
@@ -49,6 +50,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 previsao_iso TEXT NOT NULL DEFAULT '',
                 tem_previsao INTEGER NOT NULL DEFAULT 0,
                 observacao_previsao TEXT NOT NULL DEFAULT '',
+                referencia TEXT NOT NULL DEFAULT '',
                 qualidade TEXT NOT NULL DEFAULT '',
                 bitola TEXT NOT NULL DEFAULT '',
                 tonalidade TEXT NOT NULL DEFAULT '',
@@ -71,10 +73,15 @@ def init_db(db_path: Path = DB_PATH) -> None:
             row[1]
             for row in conn.execute("PRAGMA table_info(stock_items)").fetchall()
         }
+        if "referencia" not in existing_cols:
+            conn.execute("ALTER TABLE stock_items ADD COLUMN referencia TEXT NOT NULL DEFAULT ''")
         if "image_url" not in existing_cols:
             conn.execute("ALTER TABLE stock_items ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
         if "produto_url" not in existing_cols:
             conn.execute("ALTER TABLE stock_items ADD COLUMN produto_url TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_stock_referencia ON stock_items(referencia)"
+        )
         conn.commit()
 
 
@@ -129,13 +136,13 @@ def complete_sync_run_success(
             INSERT INTO stock_items (
                 sync_run_id, codigo, produto, ean,
                 previsao_producao, previsao_iso, tem_previsao, observacao_previsao,
-                qualidade, bitola, tonalidade, lote,
+                referencia, qualidade, bitola, tonalidade, lote,
                 metragem, linhas_agrupadas, image_url, produto_url, extra_json
             )
             VALUES (
                 :sync_run_id, :codigo, :produto, :ean,
                 :previsao_producao, :previsao_iso, :tem_previsao, :observacao_previsao,
-                :qualidade, :bitola, :tonalidade, :lote,
+                :referencia, :qualidade, :bitola, :tonalidade, :lote,
                 :metragem, :linhas_agrupadas, :image_url, :produto_url, :extra_json
             )
             """,
@@ -149,6 +156,9 @@ def complete_sync_run_success(
                     "previsao_iso": item["previsao_iso"],
                     "tem_previsao": 1 if item["tem_previsao"] else 0,
                     "observacao_previsao": item["observacao_previsao"],
+                    "referencia": infer_referencia(
+                        item.get("referencia", ""), item.get("qualidade", "")
+                    ),
                     "qualidade": item["qualidade"],
                     "bitola": item["bitola"],
                     "tonalidade": item["tonalidade"],
@@ -265,11 +275,31 @@ def get_sync_history(limit: int = 25, db_path: Path = DB_PATH) -> list[dict[str,
         return [_hydrate_run(r) for r in rows]
 
 
+def _append_referencia_clause(
+    clauses: list[str], params: list[Any], referencia_filter: str
+) -> None:
+    ref_norm = (referencia_filter or "all").strip().upper()
+    if not ref_norm or ref_norm == "ALL":
+        return
+    if ref_norm == "EXTRA":
+        clauses.append(
+            "(UPPER(referencia) = 'EXTRA' OR (referencia = '' AND UPPER(qualidade) IN ('A', 'EXTRA', 'EXT')))"
+        )
+    elif ref_norm == "COMERCIAL":
+        clauses.append(
+            "(UPPER(referencia) = 'COMERCIAL' OR (referencia = '' AND UPPER(qualidade) IN ('C', 'B', 'COM', 'CIAL', 'COMERCIAL')))"
+        )
+    else:
+        clauses.append("UPPER(referencia) = ?")
+        params.append(ref_norm)
+
+
 def get_stock_items_for_run(
     run_id: int,
     *,
     search: str = "",
     previsao_filter: str = "all",
+    referencia_filter: str = "all",
     sort_by: str = "produto",
     sort_dir: str = "asc",
     db_path: Path = DB_PATH,
@@ -279,6 +309,7 @@ def get_stock_items_for_run(
         "produto": "produto",
         "ean": "ean",
         "previsao_producao": "CASE WHEN previsao_iso = '' THEN '9999-12-31' ELSE previsao_iso END",
+        "referencia": "referencia",
         "qualidade": "qualidade",
         "bitola": "bitola",
         "tonalidade": "tonalidade",
@@ -297,6 +328,8 @@ def get_stock_items_for_run(
     elif previsao_filter == "ready":
         clauses.append("tem_previsao = 0")
 
+    _append_referencia_clause(clauses, params, referencia_filter)
+
     if search.strip():
         like = f"%{search.strip()}%"
         clauses.append(
@@ -304,13 +337,15 @@ def get_stock_items_for_run(
                 codigo LIKE ? OR
                 produto LIKE ? OR
                 ean LIKE ? OR
+                referencia LIKE ? OR
+                qualidade LIKE ? OR
                 lote LIKE ? OR
                 tonalidade LIKE ? OR
                 bitola LIKE ? OR
                 previsao_producao LIKE ?
             )"""
         )
-        params.extend([like] * 7)
+        params.extend([like] * 9)
 
     where_sql = " AND ".join(clauses)
     query = f"""
@@ -331,6 +366,7 @@ def get_stock_items_for_run(
                 "previsao_iso": r["previsao_iso"],
                 "tem_previsao": bool(r["tem_previsao"]),
                 "observacao_previsao": r["observacao_previsao"],
+                "referencia": infer_referencia(r["referencia"], r["qualidade"]),
                 "qualidade": r["qualidade"],
                 "bitola": r["bitola"],
                 "tonalidade": r["tonalidade"],
@@ -349,15 +385,24 @@ def get_product_summary_for_run(
     run_id: int,
     *,
     search: str = "",
+    referencia_filter: str = "all",
+    previsao_filter: str = "all",
     db_path: Path = DB_PATH,
 ) -> list[dict[str, Any]]:
     clauses = ["sync_run_id = ?"]
     params: list[Any] = [run_id]
 
+    if previsao_filter == "forecast":
+        clauses.append("tem_previsao = 1")
+    elif previsao_filter == "ready":
+        clauses.append("tem_previsao = 0")
+
+    _append_referencia_clause(clauses, params, referencia_filter)
+
     if search.strip():
         like = f"%{search.strip()}%"
-        clauses.append("(codigo LIKE ? OR produto LIKE ? OR ean LIKE ?)")
-        params.extend([like, like, like])
+        clauses.append("(codigo LIKE ? OR produto LIKE ? OR ean LIKE ? OR referencia LIKE ?)")
+        params.extend([like, like, like, like])
 
     where_sql = " AND ".join(clauses)
     query = f"""
@@ -365,6 +410,8 @@ def get_product_summary_for_run(
             codigo,
             produto,
             ean,
+            referencia,
+            MAX(qualidade) AS qualidade,
             COUNT(*) AS qtd_lotes,
             SUM(metragem) AS metragem_total,
             SUM(CASE WHEN tem_previsao = 0 THEN metragem ELSE 0 END) AS metragem_pronta,
@@ -375,7 +422,7 @@ def get_product_summary_for_run(
             MAX(produto_url) AS produto_url
         FROM stock_items
         WHERE {where_sql}
-        GROUP BY codigo, produto, ean
+        GROUP BY codigo, produto, ean, referencia
         ORDER BY metragem_total DESC, produto ASC
     """
 
@@ -386,6 +433,8 @@ def get_product_summary_for_run(
                 "codigo": r["codigo"],
                 "produto": r["produto"],
                 "ean": r["ean"],
+                "referencia": infer_referencia(r["referencia"], r["qualidade"]),
+                "qualidade": r["qualidade"] or "",
                 "qtd_lotes": int(r["qtd_lotes"]),
                 "metragem_total": round(float(r["metragem_total"] or 0), 2),
                 "metragem_pronta": round(float(r["metragem_pronta"] or 0), 2),

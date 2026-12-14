@@ -88,6 +88,7 @@ def api_status() -> dict[str, Any]:
 def api_stock(
     search: str = Query(default="", description="Busca por código, produto, EAN, lote, tonalidade ou data"),
     previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
+    referencia: str = Query(default="all", description="Filtro de referência: all, EXTRA, COMERCIAL"),
     sort_by: str = Query(default="produto"),
     sort_dir: str = Query(default="asc", pattern="^(asc|desc)$"),
 ) -> dict[str, Any]:
@@ -96,6 +97,7 @@ def api_stock(
         return {
             "run": None,
             "items": [],
+            "reference_counts": {"all": 0, "EXTRA": 0, "COMERCIAL": 0},
             "filtered_summary": {
                 "rows": 0,
                 "unique_products": 0,
@@ -110,6 +112,7 @@ def api_stock(
         latest["id"],
         search=search,
         previsao_filter=previsao,
+        referencia_filter=referencia,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
@@ -120,17 +123,23 @@ def api_stock(
     ready_m2 = round(total_m2 - forecast_m2, 2)
     unique_skus = len({i["codigo"] for i in items if i["codigo"]})
 
-    # Total unique products in the full run
+    # Full run items for reference counts & overall unique SKU count
     all_items = (
         items
-        if (not search.strip() and previsao == "all")
+        if (not search.strip() and previsao == "all" and referencia.lower() == "all")
         else get_stock_items_for_run(latest["id"])
     )
     run_unique_skus = len({i["codigo"] for i in all_items if i["codigo"]})
+    ref_counts: dict[str, int] = {"all": len(all_items), "EXTRA": 0, "COMERCIAL": 0}
+    for row in all_items:
+        ref_key = (row.get("referencia") or "").upper()
+        if ref_key:
+            ref_counts[ref_key] = ref_counts.get(ref_key, 0) + 1
 
     return {
         "run": {**latest, "unique_products": run_unique_skus},
         "items": items,
+        "reference_counts": ref_counts,
         "filtered_summary": {
             "rows": len(items),
             "unique_products": unique_skus,
@@ -143,11 +152,20 @@ def api_stock(
 
 
 @app.get("/api/products")
-def api_products(search: str = Query(default="")) -> dict[str, Any]:
+def api_products(
+    search: str = Query(default=""),
+    referencia: str = Query(default="all"),
+    previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
+) -> dict[str, Any]:
     latest = get_latest_valid_run()
     if not latest:
         return {"run": None, "products": []}
-    products = get_product_summary_for_run(latest["id"], search=search)
+    products = get_product_summary_for_run(
+        latest["id"],
+        search=search,
+        referencia_filter=referencia,
+        previsao_filter=previsao,
+    )
     return {"run": latest, "products": products}
 
 
@@ -229,12 +247,18 @@ def _format_br(value: float) -> str:
 def api_export_csv(
     search: str = Query(default=""),
     previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
+    referencia: str = Query(default="all"),
 ) -> StreamingResponse:
     latest = get_latest_valid_run()
     if not latest:
         raise HTTPException(status_code=404, detail="Nenhum dado de estoque disponível para exportação.")
 
-    items = get_stock_items_for_run(latest["id"], search=search, previsao_filter=previsao)
+    items = get_stock_items_for_run(
+        latest["id"],
+        search=search,
+        previsao_filter=previsao,
+        referencia_filter=referencia,
+    )
 
     buf = io.StringIO()
     writer = csv.writer(buf, delimiter=";")
@@ -243,9 +267,10 @@ def api_export_csv(
             "Código",
             "Produto",
             "EAN",
+            "Referência",
             "Previsão Produção",
             "Observação Previsão",
-            "Tipo",
+            "Classe",
             "Bitola",
             "Tonalidade",
             "Lote",
@@ -259,6 +284,7 @@ def api_export_csv(
                 item["codigo"],
                 item["produto"],
                 item["ean"],
+                item.get("referencia", ""),
                 item["previsao_producao"],
                 item["observacao_previsao"],
                 item["qualidade"],
@@ -283,19 +309,30 @@ def api_export_csv(
 def api_export_xlsx(
     search: str = Query(default=""),
     previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
+    referencia: str = Query(default="all"),
 ) -> StreamingResponse:
     latest = get_latest_valid_run()
     if not latest:
         raise HTTPException(status_code=404, detail="Nenhum dado de estoque disponível para exportação.")
 
-    items = get_stock_items_for_run(latest["id"], search=search, previsao_filter=previsao)
-    products = get_product_summary_for_run(latest["id"], search=search)
+    items = get_stock_items_for_run(
+        latest["id"],
+        search=search,
+        previsao_filter=previsao,
+        referencia_filter=referencia,
+    )
+    products = get_product_summary_for_run(
+        latest["id"],
+        search=search,
+        referencia_filter=referencia,
+        previsao_filter=previsao,
+    )
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Estoque Tratado"
 
-    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_fill = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True)
     forecast_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
     forecast_font = Font(color="92400E", bold=True)
@@ -304,9 +341,10 @@ def api_export_xlsx(
         "Código",
         "Produto",
         "EAN",
+        "Referência",
         "Previsão Produção",
         "Observação em Destaque",
-        "Tipo",
+        "Classe",
         "Bitola",
         "Tonalidade",
         "Lote",
@@ -326,6 +364,7 @@ def api_export_xlsx(
                 item["codigo"],
                 item["produto"],
                 item["ean"],
+                item.get("referencia", ""),
                 item["previsao_producao"],
                 item["observacao_previsao"],
                 item["qualidade"],
@@ -336,16 +375,16 @@ def api_export_xlsx(
                 item["linhas_agrupadas"],
             ]
         )
-        ws.cell(row=row_idx, column=10).number_format = "#,##0.00"
+        ws.cell(row=row_idx, column=11).number_format = "#,##0.00"
         if item["tem_previsao"]:
             for col_idx in range(1, len(headers) + 1):
                 c = ws.cell(row=row_idx, column=col_idx)
                 c.fill = forecast_fill
-                if col_idx in (4, 5):
+                if col_idx in (5, 6):
                     c.font = forecast_font
 
     ws.freeze_panes = "A2"
-    widths = [14, 36, 16, 18, 48, 8, 9, 12, 12, 16, 14]
+    widths = [14, 36, 16, 14, 18, 48, 8, 9, 12, 12, 16, 14]
     for idx, width in enumerate(widths, start=1):
         ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = width
 
@@ -355,6 +394,7 @@ def api_export_xlsx(
         "Código",
         "Produto",
         "EAN",
+        "Referência",
         "Qtd. Lotes",
         "Pronta Entrega (m²)",
         "Com Previsão (m²)",
@@ -372,6 +412,7 @@ def api_export_xlsx(
                 prod["codigo"],
                 prod["produto"],
                 prod["ean"],
+                prod.get("referencia", ""),
                 prod["qtd_lotes"],
                 prod["metragem_pronta"],
                 prod["metragem_previsao"],
@@ -379,10 +420,10 @@ def api_export_xlsx(
                 ", ".join(prod["datas_previsao"]),
             ]
         )
-        for c_num in (5, 6, 7):
+        for c_num in (6, 7, 8):
             ws2.cell(row=r_idx, column=c_num).number_format = "#,##0.00"
     ws2.freeze_panes = "A2"
-    for idx, width in enumerate([14, 38, 16, 12, 20, 20, 20, 24], start=1):
+    for idx, width in enumerate([14, 38, 16, 14, 12, 20, 20, 20, 24], start=1):
         ws2.column_dimensions[ws2.cell(row=1, column=idx).column_letter].width = width
 
     out = io.BytesIO()

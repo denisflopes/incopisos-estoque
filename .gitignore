@@ -1,0 +1,22 @@
+# Ambiente local e credenciais (NUNCA subir para o Git)
+.env
+.env.*
+!.env.example
+
+# Dados locais, SQLite, imagens cacheadas e prints de debug
+data/
+dist/
+.gh-pages-tmp/
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

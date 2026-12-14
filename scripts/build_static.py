@@ -23,6 +23,7 @@ from app.database import (
     get_stock_items_for_run,
     init_db,
 )
+from app.processor import get_demo_dataset, infer_referencia, process_stock_rows
 from app.scraper import scrape_incopisos_stock
 
 STATIC_DIR = ROOT_DIR / "app" / "static"
@@ -33,15 +34,18 @@ def _format_br(value: float) -> str:
 
 
 def _build_product_summary(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    by_sku: dict[tuple[str, str, str], dict[str, Any]] = {}
+    by_sku: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for item in items:
-        key = (item["codigo"], item["produto"], item["ean"])
+        ref = infer_referencia(item.get("referencia", ""), item.get("qualidade", ""))
+        key = (item["codigo"], item["produto"], item["ean"], ref)
         entry = by_sku.get(key)
         if entry is None:
             entry = {
                 "codigo": item["codigo"],
                 "produto": item["produto"],
                 "ean": item["ean"],
+                "referencia": ref,
+                "qualidade": item.get("qualidade", ""),
                 "qtd_lotes": 0,
                 "metragem_total": 0.0,
                 "metragem_pronta": 0.0,
@@ -91,9 +95,10 @@ def _write_csv(items: list[dict[str, Any]], out_path: Path) -> None:
                 "Código",
                 "Produto",
                 "EAN",
+                "Referência",
                 "Previsão Produção",
                 "Observação Previsão",
-                "Ref",
+                "Classe",
                 "Bitola",
                 "Tonalidade",
                 "Lote",
@@ -107,6 +112,7 @@ def _write_csv(items: list[dict[str, Any]], out_path: Path) -> None:
                     item["codigo"],
                     item["produto"],
                     item["ean"],
+                    item.get("referencia", ""),
                     item["previsao_producao"],
                     item["observacao_previsao"],
                     item["qualidade"],
@@ -129,18 +135,19 @@ def _write_xlsx(
     ws = wb.active
     ws.title = "Estoque Tratado"
 
-    header_fill = PatternFill(start_color="362013", end_color="362013", fill_type="solid")
-    header_font = Font(color="F4DF8E", bold=True)
+    header_fill = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True)
     forecast_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
-    forecast_font = Font(color="255BFF", bold=True)
+    forecast_font = Font(color="92400E", bold=True)
 
     headers = [
         "Código",
         "Produto",
         "EAN",
+        "Referência",
         "Previsão Produção",
         "Observação em Destaque",
-        "Ref",
+        "Classe",
         "Bitola",
         "Tonalidade",
         "Lote",
@@ -160,6 +167,7 @@ def _write_xlsx(
                 item["codigo"],
                 item["produto"],
                 item["ean"],
+                item.get("referencia", ""),
                 item["previsao_producao"],
                 item["observacao_previsao"],
                 item["qualidade"],
@@ -170,16 +178,16 @@ def _write_xlsx(
                 int(item.get("linhas_agrupadas", 1)),
             ]
         )
-        ws.cell(row=row_idx, column=10).number_format = "#,##0.00"
+        ws.cell(row=row_idx, column=11).number_format = "#,##0.00"
         if item["tem_previsao"]:
             for col_idx in range(1, len(headers) + 1):
                 c = ws.cell(row=row_idx, column=col_idx)
                 c.fill = forecast_fill
-                if col_idx in (4, 5):
+                if col_idx in (5, 6):
                     c.font = forecast_font
 
     ws.freeze_panes = "A2"
-    for idx, width in enumerate([14, 36, 16, 18, 48, 8, 9, 12, 12, 16, 14], start=1):
+    for idx, width in enumerate([14, 36, 16, 14, 18, 48, 8, 9, 12, 12, 16, 14], start=1):
         ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = width
 
     ws2 = wb.create_sheet("Resumo por Produto")
@@ -187,6 +195,7 @@ def _write_xlsx(
         "Código",
         "Produto",
         "EAN",
+        "Referência",
         "Qtd. Lotes",
         "Pronta Entrega (m²)",
         "Com Previsão (m²)",
@@ -204,6 +213,7 @@ def _write_xlsx(
                 prod["codigo"],
                 prod["produto"],
                 prod["ean"],
+                prod.get("referencia", ""),
                 prod["qtd_lotes"],
                 prod["metragem_pronta"],
                 prod["metragem_previsao"],
@@ -211,10 +221,10 @@ def _write_xlsx(
                 ", ".join(prod["datas_previsao"]),
             ]
         )
-        for c_num in (5, 6, 7):
+        for c_num in (6, 7, 8):
             ws2.cell(row=r_idx, column=c_num).number_format = "#,##0.00"
     ws2.freeze_panes = "A2"
-    for idx, width in enumerate([14, 38, 16, 12, 20, 20, 20, 24], start=1):
+    for idx, width in enumerate([14, 38, 16, 14, 12, 20, 20, 20, 24], start=1):
         ws2.column_dimensions[ws2.cell(row=1, column=idx).column_letter].width = width
 
     wb.save(out_path)
@@ -228,10 +238,10 @@ def _to_relative_image_url(url: str) -> str:
     return url
 
 
-def build_static_site(out_dir: Path, *, from_db: bool = False) -> None:
+def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = False) -> None:
     """
     Produces a completely static, credential-free bundle inside `out_dir`
-    suitable for GitHub Pages or Cloudflare Pages.
+    suitable for GitHub Pages, Cloudflare Pages, or Oracle Cloud (Nginx).
     """
     settings = load_settings()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -243,7 +253,30 @@ def build_static_site(out_dir: Path, *, from_db: bool = False) -> None:
         "produto": settings.filter_produto,
     }
 
-    if from_db:
+    if demo:
+        demo_data = get_demo_dataset()
+        items, raw_count, merged = process_stock_rows(demo_data["raw_items"])
+        products = _build_product_summary(items)
+        total_m2 = round(sum(float(i["metragem"]) for i in items), 2)
+        forecast_items = [i for i in items if i["tem_previsao"]]
+        forecast_m2 = round(sum(float(i["metragem"]) for i in forecast_items), 2)
+        run_meta = {
+            "id": int(datetime.now(timezone.utc).timestamp()),
+            "finished_at": now_iso,
+            "status": "demo",
+            "source": "static",
+            "raw_rows": raw_count,
+            "grouped_rows": len(items),
+            "merged_duplicates": merged,
+            "total_metragem": total_m2,
+            "ready_metragem": round(total_m2 - forecast_m2, 2),
+            "forecast_rows": len(forecast_items),
+            "forecast_metragem": forecast_m2,
+            "unique_products": len({i["codigo"] for i in items if i["codigo"]}),
+            "representante": demo_data["representante"],
+            "filters": filters,
+        }
+    elif from_db:
         init_db()
         latest = get_latest_valid_run()
         if not latest:
@@ -300,6 +333,7 @@ def build_static_site(out_dir: Path, *, from_db: bool = False) -> None:
             "previsao_iso": i["previsao_iso"],
             "tem_previsao": bool(i["tem_previsao"]),
             "observacao_previsao": i["observacao_previsao"],
+            "referencia": infer_referencia(i.get("referencia", ""), i.get("qualidade", "")),
             "qualidade": i["qualidade"],
             "bitola": i["bitola"],
             "tonalidade": i["tonalidade"],
@@ -392,8 +426,13 @@ def main() -> None:
         action="store_true",
         help="Usa a última coleta salva no SQLite local em vez de raspar o portal novamente",
     )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Gera um bundle estático usando o dataset de demonstração (EXTRA + COMERCIAL)",
+    )
     args = parser.parse_args()
-    build_static_site(Path(args.out).resolve(), from_db=args.from_db)
+    build_static_site(Path(args.out).resolve(), from_db=args.from_db, demo=args.demo)
 
 
 if __name__ == "__main__":

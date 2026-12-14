@@ -47,6 +47,28 @@ def safe_code_slug(codigo: str) -> str:
     return cleaned or "SEM_CODIGO"
 
 
+def infer_referencia(referencia: Any = "", qualidade: Any = "") -> str:
+    """
+    Normalizes the commercial reference class (e.g. EXTRA, COMERCIAL).
+    Uses explicit `referencia` when available, otherwise infers from the report's
+    `Ref` (`qualidade`) column (A -> EXTRA, C/B/COM -> COMERCIAL).
+    """
+    ref = strip_accents(normalize_text(referencia)).upper()
+    if ref and ref != "TODOS":
+        if "COM" in ref or "CIAL" in ref or ref in {"C", "B"}:
+            return "COMERCIAL"
+        if "EXTRA" in ref or ref == "A":
+            return "EXTRA"
+        return ref
+
+    qual = strip_accents(normalize_text(qualidade)).upper()
+    if qual in {"A", "EXTRA", "EXT"}:
+        return "EXTRA"
+    if qual in {"C", "B", "COM", "CIAL", "COMERCIAL"} or "COM" in qual or "CIAL" in qual:
+        return "COMERCIAL"
+    return qual
+
+
 def parse_br_decimal(value: Any) -> Decimal | None:
     text = normalize_text(value)
     if not text:
@@ -348,6 +370,7 @@ def process_stock_rows(
             raw.get("previsao_producao")
         )
         qualidade = normalize_text(raw.get("qualidade"))
+        referencia = infer_referencia(raw.get("referencia"), qualidade)
         bitola = normalize_text(raw.get("bitola"))
         tonalidade = normalize_text(raw.get("tonalidade"))
         lote = normalize_text(raw.get("lote"))
@@ -378,6 +401,7 @@ def process_stock_rows(
             produto,
             ean,
             prev_br,
+            referencia,
             qualidade,
             bitola,
             tonalidade,
@@ -402,6 +426,7 @@ def process_stock_rows(
                 "previsao_iso": prev_iso,
                 "tem_previsao": tem_prev,
                 "observacao_previsao": obs_prev,
+                "referencia": referencia,
                 "qualidade": qualidade,
                 "bitola": bitola,
                 "tonalidade": tonalidade,
@@ -458,6 +483,12 @@ def get_demo_dataset() -> dict[str, Any]:
         ("MRU591014A", "PISO PUGLIA CREMA MRU 591014", "7899896551436", "", "A", "30", "111", "0005-26", "4.233,60"),
         ("MRU591014A", "PISO PUGLIA CREMA MRU 591014", "7899896551436", "", "A", "30", "103", "0004-26", "2.555,35"),
         ("MRU591014A", "PISO PUGLIA CREMA MRU 591014", "7899896551436", "", "A", "30", "112", "0005-26", "5.000,00"),
+        # Exemplos de referência COMERCIAL
+        ("IAC991012C", "PISO POEME IAC 991012", "7899896551269", "", "C", "30", "105", "0005-26", "1.180,50"),
+        ("IPR990008C", "PISO CLASSIC IPR 990008", "7899896547842", "", "C", "30", "104", "0003-26", "2.410,00"),
+        ("MAC591002C", "PISO MANHATTAN GRIGIO MAC 591002", "7899896537904", "", "C", "30", "125", "0019-26", "945,25"),
+        ("MAC591006C", "PISO CHICAGO GRIS MAC 591006", "7899896546111", "18/01/2027", "C", "30", "127", "0010-26", "320,60"),
+        ("MRU591014C", "PISO PUGLIA CREMA MRU 591014", "7899896551443", "", "C", "30", "111", "0005-26", "1.640,80"),
     ]
     raw_items = [
         {
@@ -465,6 +496,7 @@ def get_demo_dataset() -> dict[str, Any]:
             "produto": r[1],
             "ean": r[2],
             "previsao_producao": r[3],
+            "referencia": "COMERCIAL" if r[4] == "C" else "EXTRA",
             "qualidade": r[4],
             "bitola": r[5],
             "tonalidade": r[6],

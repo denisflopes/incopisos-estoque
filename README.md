@@ -1,13 +1,13 @@
 # Painel de Estoque de Cerâmicas — Grupo Incopisos
 
-Sistema automático que acessa o portal do **Grupo Incopisos**, seleciona o relatório **Estoque** com os filtros configurados (`Referencia = EXTRA`, `Tamanho = Todos`, `Marca = INCOPISOS`), trata os dados e exibe o resultado em um **painel web local**, atualizando automaticamente **a cada 15 minutos**.
+Sistema automático que acessa o portal do **Grupo Incopisos**, seleciona o relatório **Estoque** com os filtros configurados (`Referencia = EXTRA, COMERCIAL`, `Tamanho = Todos`, `Marca = INCOPISOS`), trata os dados e exibe o resultado em um **painel web minimalista**, atualizando automaticamente **a cada 15 minutos**.
 
 ## Regras implementadas
 
 - **Coleta automática a cada 15 minutos** via Playwright + APScheduler (também possui botão **Atualizar Agora** no painel).
 - **Filtros do relatório**:
   - Relatório: `Estoque`
-  - Referência: `EXTRA`
+  - Referência: `EXTRA` e `COMERCIAL` (`FILTER_REFERENCIA=EXTRA,COMERCIAL`)
   - Tamanho: `Todos`
   - Marca: `INCOPISOS`
 - **Tratamento e soma exata**:
