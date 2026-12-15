@@ -363,6 +363,139 @@ def _report_signature(parsed: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def _handle_pending_comunicados(context: Any, page: Page) -> int:
+    """
+    Handles Portal Grupo Incopisos '#bloqueio-comunicado' overlay when unread
+    announcements lock the top reports dropdown. Opens each unread announcement
+    (marked with 0.jpg) via MostraMensagem, saves a local record in
+    data/debug/comunicados_lidos.log, closes popups, and reloads the main frame
+    so the reports dropdown becomes enabled.
+    """
+    total_opened = 0
+
+    for attempt in range(2):
+        bloqueio_visible = False
+        menu_disabled = False
+        for fr in page.frames:
+            try:
+                bl = fr.locator("#bloqueio-comunicado")
+                if bl.count() > 0 and bl.first.is_visible():
+                    bloqueio_visible = True
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                mn = fr.locator("select#menu")
+                if mn.count() > 0 and mn.first.is_disabled():
+                    menu_disabled = True
+            except Exception:  # noqa: BLE001
+                pass
+
+        if not bloqueio_visible and not menu_disabled:
+            return total_opened
+
+        logger.info(
+            "Comunicados pendentes detectados (tentativa %d); abrindo para liberar menu...",
+            attempt + 1,
+        )
+
+        # Click 'Ler comunicado' button or topbar #comunicados link
+        clicked_open = False
+        for fr in page.frames:
+            for sel in ("#bloqueio-comunicado button", "#comunicados"):
+                try:
+                    loc = fr.locator(sel)
+                    if loc.count() > 0 and loc.first.is_visible():
+                        loc.first.click()
+                        clicked_open = True
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+            if clicked_open:
+                break
+
+        if not clicked_open:
+            break
+
+        _wait_quiet(page, 2200)
+
+        # Locate the ListComunicados frame
+        com_frame = None
+        for fr in page.frames:
+            if "comunicad" in (fr.url or "").lower():
+                com_frame = fr
+                break
+        if com_frame is None:
+            for fr in page.frames:
+                try:
+                    if fr.locator('a[onclick*="MostraMensagem"]').count() > 0:
+                        com_frame = fr
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+
+        if com_frame is None:
+            logger.warning("Frame ListComunicados não encontrado após clicar em Ler comunicado.")
+            break
+
+        # Find unread rows (lido icon ends with 0.jpg)
+        rows = com_frame.locator("table.list tbody tr")
+        row_count = rows.count()
+        opened_this_pass = 0
+
+        for idx in range(row_count):
+            if opened_this_pass >= 10:
+                break
+            row = rows.nth(idx)
+            try:
+                is_unread = row.locator('img[src$="/0.jpg"], img[src*="0.jpg"]').count() > 0
+                if not is_unread:
+                    continue
+                link = row.locator('a[onclick*="MostraMensagem"]').first
+                if link.count() == 0:
+                    continue
+
+                row_summary = normalize_text(row.inner_text())
+                pages_before = list(context.pages)
+                logger.info("Abrindo comunicado não lido: %s", row_summary[:120])
+                link.click()
+                _wait_quiet(page, 2000)
+
+                # Capture popup content for local audit log and close popup
+                for pg in list(context.pages):
+                    if pg not in pages_before and pg != page:
+                        try:
+                            _wait_quiet(pg, 1000)
+                            popup_text = normalize_text(pg.locator("body").inner_text() or "")
+                            DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+                            with (DEBUG_DIR / "comunicados_lidos.log").open("a", encoding="utf-8") as f:
+                                f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} | {row_summary} ===\n")
+                                f.write(popup_text[:1500] + "\n\n")
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:
+                            pg.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                opened_this_pass += 1
+                total_opened += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Falha ao abrir comunicado na linha %d: %s", idx, exc)
+
+        if opened_this_pass == 0:
+            break
+
+        # Reload principal.php so the server returns the unlocked menu
+        logger.info("%d comunicado(s) aberto(s); recarregando menu principal...", opened_this_pass)
+        try:
+            page.reload(wait_until="domcontentloaded")
+            _wait_quiet(page, 2000)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Erro ao recarregar página após comunicados: %s", exc)
+
+    return total_opened
+
+
 def _select_estoque_report(context: Any, page: Page, settings: Settings) -> None:
     logger.info("Selecionando relatório: %s", settings.filter_relatorio)
     relatorio_match = _find_select_by_hints(
@@ -473,6 +606,9 @@ def scrape_incopisos_stock(settings: Settings) -> dict[str, Any]:
                     "Portal retornou 'Login ou senha inválida'. Clique em 'Configurar Login' "
                     "e confira seu usuário, senha e o tipo de acesso (Representante/Cliente/Transportadora)."
                 )
+
+            # 1b. Automatically clear pending unread announcements if portal locks the menu
+            _handle_pending_comunicados(context, page)
 
             # 2. Select "Estoque" in "Selecione um Relatório"
             _select_estoque_report(context, page, settings)
