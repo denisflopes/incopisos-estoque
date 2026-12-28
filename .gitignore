@@ -6,6 +6,7 @@
 # Dados locais, SQLite, imagens cacheadas e prints de debug
 data/
 dist/
+dist-lambda/
 .gh-pages-tmp/
 
 # Python / uv

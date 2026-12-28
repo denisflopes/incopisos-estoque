@@ -8,7 +8,9 @@ from dotenv import load_dotenv, set_key
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 ENV_PATH = BASE_DIR / ".env"
-DATA_DIR = BASE_DIR / "data"
+
+_custom_data_dir = os.getenv("APP_DATA_DIR", "").strip()
+DATA_DIR = Path(_custom_data_dir) if _custom_data_dir else (BASE_DIR / "data")
 IMAGES_DIR = DATA_DIR / "images"
 DEBUG_DIR = DATA_DIR / "debug"
 DB_PATH = DATA_DIR / "estoque.db"
@@ -31,10 +33,26 @@ class Settings:
     playwright_channel: str
     playwright_headless: bool
     playwright_timeout_ms: int
+    gh_repo: str = ""
+    gh_token: str = ""
+    gh_branch: str = "gh-pages"
+    scraper_mode: str = "http"
 
     @property
     def has_credentials(self) -> bool:
         return bool(self.portal_user.strip() and self.portal_password.strip())
+
+    @property
+    def has_github_publish(self) -> bool:
+        return bool("/" in self.gh_repo.strip() and self.gh_token.strip())
+
+    @property
+    def public_pages_url(self) -> str:
+        repo = self.gh_repo.strip()
+        if "/" not in repo:
+            return ""
+        owner, name = repo.split("/", 1)
+        return f"https://{owner}.github.io/{name}/"
 
     @property
     def filter_referencias(self) -> list[str]:
@@ -61,7 +79,8 @@ def _parse_bool(value: str | None, default: bool = True) -> bool:
 def load_settings() -> Settings:
     """Reloads .env every time it is called so credential updates work without restart."""
     if ENV_PATH.exists():
-        load_dotenv(ENV_PATH, override=True)
+        # In cloud environments (e.g. AWS Lambda), real env vars take precedence
+        load_dotenv(ENV_PATH, override=not bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME")))
 
     return Settings(
         portal_url=os.getenv(
@@ -86,6 +105,10 @@ def load_settings() -> Settings:
         playwright_timeout_ms=max(
             5000, int(os.getenv("PLAYWRIGHT_TIMEOUT_MS", "45000") or "45000")
         ),
+        gh_repo=os.getenv("GH_REPO", "denisflopes/incopisos-estoque").strip(),
+        gh_token=os.getenv("GH_TOKEN", "").strip(),
+        gh_branch=os.getenv("GH_BRANCH", "gh-pages").strip() or "gh-pages",
+        scraper_mode=(os.getenv("SCRAPER_MODE", "http").strip().lower() or "http"),
     )
 
 
@@ -94,6 +117,8 @@ def save_credentials(
     portal_user: str,
     portal_password: str | None = None,
     portal_sistema: str = "PED",
+    gh_repo: str | None = None,
+    gh_token: str | None = None,
     env_path: Path = ENV_PATH,
 ) -> Settings:
     """Persists portal credentials to the local .env file and reloads settings."""
@@ -110,5 +135,8 @@ def save_credentials(
             portal_sistema.strip().upper(),
             quote_mode="always",
         )
+    if gh_repo is not None and gh_repo.strip():
+        set_key(str(env_path), "GH_REPO", gh_repo.strip(), quote_mode="always")
+    if gh_token is not None and gh_token.strip():
+        set_key(str(env_path), "GH_TOKEN", gh_token.strip(), quote_mode="always")
     return load_settings()
-

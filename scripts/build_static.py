@@ -17,14 +17,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app.config import IMAGES_DIR, load_settings
-from app.database import (
-    get_latest_valid_run,
-    get_product_summary_for_run,
-    get_stock_items_for_run,
-    init_db,
-)
+from app.http_scraper import scrape_incopisos_stock_http
 from app.processor import get_demo_dataset, infer_referencia, process_stock_rows
-from app.scraper import scrape_incopisos_stock
 
 STATIC_DIR = ROOT_DIR / "app" / "static"
 
@@ -238,10 +232,19 @@ def _to_relative_image_url(url: str) -> str:
     return url
 
 
-def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = False) -> None:
+def build_static_site(
+    out_dir: Path,
+    *,
+    from_db: bool = False,
+    demo: bool = False,
+    scraper_mode: str | None = None,
+    scraped_data: dict[str, Any] | None = None,
+    images_dir: Path | None = None,
+    remote_existing_images: set[str] | None = None,
+) -> dict[str, Any]:
     """
     Produces a completely static, credential-free bundle inside `out_dir`
-    suitable for GitHub Pages, Cloudflare Pages, or Oracle Cloud (Nginx).
+    suitable for GitHub Pages, Cloudflare Pages, or AWS Lambda deployment.
     """
     settings = load_settings()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -252,6 +255,7 @@ def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = Fals
         "marca": settings.filter_marca,
         "produto": settings.filter_produto,
     }
+    target_images_dir = images_dir or IMAGES_DIR
 
     if demo:
         demo_data = get_demo_dataset()
@@ -277,6 +281,13 @@ def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = Fals
             "filters": filters,
         }
     elif from_db:
+        from app.database import (
+            get_latest_valid_run,
+            get_product_summary_for_run,
+            get_stock_items_for_run,
+            init_db,
+        )
+
         init_db()
         latest = get_latest_valid_run()
         if not latest:
@@ -300,7 +311,21 @@ def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = Fals
             "filters": latest["filters"] or filters,
         }
     else:
-        scraped = scrape_incopisos_stock(settings)
+        if scraped_data is not None:
+            scraped = scraped_data
+        else:
+            mode = (scraper_mode or settings.scraper_mode or "http").strip().lower()
+            if mode == "playwright":
+                from app.scraper import scrape_incopisos_stock
+
+                scraped = scrape_incopisos_stock(settings)
+            else:
+                scraped = scrape_incopisos_stock_http(
+                    settings,
+                    images_dir=target_images_dir,
+                    remote_existing_images=remote_existing_images,
+                )
+
         items = scraped["items"]
         products = _build_product_summary(items)
         total_m2 = round(sum(float(i["metragem"]) for i in items), 2)
@@ -375,10 +400,10 @@ def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = Fals
     # Add .nojekyll so GitHub Pages serves everything cleanly
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
-    # Copy cached product images
+    # Copy cached product images present locally in target_images_dir
     copied_images = 0
-    if IMAGES_DIR.exists():
-        for img_file in IMAGES_DIR.iterdir():
+    if target_images_dir.exists():
+        for img_file in target_images_dir.iterdir():
             if img_file.is_file() and img_file.suffix.lower() in {
                 ".jpg",
                 ".jpeg",
@@ -400,7 +425,7 @@ def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = Fals
     json_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     # Defense-in-depth: guarantee credentials NEVER leak into exported JSON
-    for secret_val in (settings.portal_password,):
+    for secret_val in (settings.portal_password, settings.gh_token):
         if secret_val and len(secret_val) >= 4 and secret_val in json_text:
             raise RuntimeError("ABORTADO: valor sensível detectado no JSON de saída!")
 
@@ -412,13 +437,20 @@ def build_static_site(out_dir: Path, *, from_db: bool = False, demo: bool = Fals
 
     print(
         f"Build estático concluído em {out_dir}: "
-        f"{len(clean_items)} linhas, {len(clean_products)} SKUs, {copied_images} imagens."
+        f"{len(clean_items)} linhas, {len(clean_products)} SKUs, {copied_images} imagens locais."
     )
+    return {
+        "out_dir": str(out_dir),
+        "rows": len(clean_items),
+        "unique_skus": len(clean_products),
+        "copied_images": copied_images,
+        "run": run_meta,
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Gera site estático seguro (sem credenciais) para GitHub Pages / Cloudflare Pages."
+        description="Gera site estático seguro (sem credenciais) para GitHub Pages."
     )
     parser.add_argument("--out", default="dist", help="Pasta de saída (padrão: dist)")
     parser.add_argument(
@@ -431,8 +463,19 @@ def main() -> None:
         action="store_true",
         help="Gera um bundle estático usando o dataset de demonstração (EXTRA + COMERCIAL)",
     )
+    parser.add_argument(
+        "--scraper",
+        choices=["http", "playwright"],
+        default=None,
+        help="Motor de coleta (padrão: http, sem navegador)",
+    )
     args = parser.parse_args()
-    build_static_site(Path(args.out).resolve(), from_db=args.from_db, demo=args.demo)
+    build_static_site(
+        Path(args.out).resolve(),
+        from_db=args.from_db,
+        demo=args.demo,
+        scraper_mode=args.scraper,
+    )
 
 
 if __name__ == "__main__":
