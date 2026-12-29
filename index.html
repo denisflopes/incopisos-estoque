@@ -103,7 +103,7 @@
             <input
               type="search"
               id="searchInput"
-              placeholder="Buscar por código, piso, EAN, lote, tonalidade ou data..."
+              placeholder="Buscar por código, piso, dimensão (ex: 74x74), EAN, lote ou tonalidade..."
               autocomplete="off"
             />
           </div>
@@ -129,6 +129,11 @@
               <button class="seg-chip" data-previsao="ready" type="button">Pronta entrega</button>
               <button class="seg-chip seg-forecast" data-previsao="forecast" type="button">Previsão</button>
             </div>
+            <div class="dim-filter-cluster">
+              <select id="dimensaoSelect" aria-label="Filtrar por dimensão">
+                <option value="all">Todas as dimensões</option>
+              </select>
+            </div>
             <span class="filtered-readout" id="filteredCounter">Carregando...</span>
           </div>
 
@@ -136,6 +141,7 @@
             <div class="sort-cluster" id="sortControlsBar">
               <select id="sortBySelect" aria-label="Ordenar por">
                 <option value="produto">Produto (A–Z)</option>
+                <option value="dimensao">Dimensão</option>
                 <option value="metragem">Metragem (m²)</option>
                 <option value="referencia">Referência</option>
                 <option value="previsao_producao">Data de previsão</option>
@@ -177,6 +183,7 @@
               <tr>
                 <th data-sort="codigo">Código</th>
                 <th data-sort="produto">Produto</th>
+                <th data-sort="dimensao">Dimensão</th>
                 <th data-sort="referencia" class="center">Referência</th>
                 <th data-sort="ean">EAN</th>
                 <th data-sort="previsao_producao">Disponibilidade</th>
@@ -187,7 +194,7 @@
               </tr>
             </thead>
             <tbody id="stockTbody">
-              <tr><td colspan="9" class="empty-cell">Carregando...</td></tr>
+              <tr><td colspan="10" class="empty-cell">Carregando...</td></tr>
             </tbody>
           </table>
         </div>
@@ -217,6 +224,7 @@
           <div class="modal-badges">
             <span class="mono-badge" id="lightboxSku"></span>
             <span class="ref-badge" id="lightboxRef" hidden></span>
+            <span class="dim-badge" id="lightboxDim" hidden></span>
           </div>
           <h2 id="lightboxTitle">Amostra de Piso</h2>
         </div>

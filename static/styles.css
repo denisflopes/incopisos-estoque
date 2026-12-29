@@ -624,6 +624,31 @@ body {
   border-color: var(--brand);
 }
 
+.dim-filter-cluster select {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  max-width: 240px;
+}
+
+.dim-filter-cluster select:focus {
+  border-color: var(--brand);
+}
+
+.dim-filter-cluster select.active-filter {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+
 .dir-btn {
   width: 30px;
   height: 30px;
@@ -677,6 +702,34 @@ body {
   background: var(--surface-subtle);
   color: var(--ink-secondary);
   border-color: var(--border);
+}
+
+.dim-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.bento-head-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dim-cell {
+  white-space: nowrap;
+  color: var(--ink-secondary);
 }
 
 .mono-badge {
