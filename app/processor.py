@@ -47,6 +47,56 @@ def safe_code_slug(codigo: str) -> str:
     return cleaned or "SEM_CODIGO"
 
 
+def format_dimensao(value: Any) -> str:
+    """
+    Normalizes portal size/dimension labels (e.g. 'Tamanho: 74,50 x 74,50 PR' -> '74,5 x 74,5 PR',
+    '90,00 x 90,00' -> '90 x 90') for clean display while preserving PR/RT suffixes.
+    """
+    text = normalize_text(value)
+    if not text:
+        return ""
+    m_prefix = re.match(r"^tamanho\s*:\s*(.+)$", text, flags=re.IGNORECASE)
+    if m_prefix:
+        text = m_prefix.group(1).strip()
+    if text.lower() in {"todos", "todas", "-", "--"}:
+        return ""
+
+    def _clean_num(match: re.Match[str]) -> str:
+        whole, frac = match.group(1), match.group(2)
+        trimmed = frac.rstrip("0")
+        return f"{whole},{trimmed}" if trimmed else whole
+
+    cleaned = re.sub(r"\b(\d+)[,.](\d+)\b", _clean_num, text)
+    cleaned = re.sub(r"\s*[xX×]\s*", " x ", cleaned)
+    return " ".join(cleaned.split())
+
+
+def dimensao_search_variants(dimensao: str) -> list[str]:
+    """
+    Produces friendly search aliases for a dimension string so queries like
+    '74x74', '74,5x74,5', '74.5 x 74.5', '74x74 PR' all match '74,5 x 74,5 PR'.
+    """
+    norm = format_dimensao(dimensao)
+    if not norm:
+        return []
+    low = norm.lower()
+    variants = {
+        low,
+        low.replace(" x ", "x"),
+        low.replace(",", "."),
+        low.replace(",", ".").replace(" x ", "x"),
+    }
+    m = re.match(r"^(\d+)(?:,\d+)?\s*x\s*(\d+)(?:,\d+)?(?:\s+(.*))?$", low)
+    if m:
+        w, h, suffix = m.group(1), m.group(2), (m.group(3) or "").strip()
+        variants.add(f"{w}x{h}")
+        variants.add(f"{w} x {h}")
+        if suffix:
+            variants.add(f"{w}x{h} {suffix}")
+            variants.add(f"{w} x {h} {suffix}")
+    return sorted(variants)
+
+
 def infer_referencia(referencia: Any = "", qualidade: Any = "") -> str:
     """
     Normalizes the commercial reference class (e.g. EXTRA, COMERCIAL).
@@ -180,6 +230,7 @@ def _map_row_cells(
     *,
     image_src: str = "",
     produto_url: str = "",
+    dimensao: str = "",
 ) -> dict[str, Any] | None:
     if len(cells) < 4 or _is_summary_or_footer_row(cells):
         return None
@@ -188,6 +239,7 @@ def _map_row_cells(
         "codigo": "",
         "produto": "",
         "ean": "",
+        "dimensao": format_dimensao(dimensao),
         "previsao_producao": "",
         "qualidade": "",
         "bitola": "",
@@ -301,6 +353,7 @@ def parse_report_html(html: str, base_url: str = "") -> dict[str, Any]:
 
         headers: list[str] = []
         parsed_rows: list[dict[str, Any]] = []
+        current_dimensao = ""
 
         for tr in rows:
             direct_cells = tr.find_all(["th", "td"], recursive=False)
@@ -311,6 +364,14 @@ def parse_report_html(html: str, base_url: str = "") -> dict[str, Any]:
             cell_texts: list[str] = []
             for c in direct_cells:
                 cell_texts.append(normalize_text(c.get_text(" ")))
+
+            # Detect group banner rows like "Tamanho: 74,50 x 74,50 PR"
+            non_empty_cells = [t for t in cell_texts if t]
+            if len(non_empty_cells) == 1:
+                m_dim = re.match(r"^tamanho\s*:\s*(.+)$", non_empty_cells[0], flags=re.IGNORECASE)
+                if m_dim:
+                    current_dimensao = format_dimensao(m_dim.group(1))
+                    continue
 
             if all(c.name == "th" for c in direct_cells) and len(cell_texts) >= 4:
                 headers = cell_texts
@@ -333,6 +394,7 @@ def parse_report_html(html: str, base_url: str = "") -> dict[str, Any]:
                 headers,
                 image_src=resolved_img_src,
                 produto_url=produto_url,
+                dimensao=current_dimensao,
             )
             if row_obj is not None:
                 parsed_rows.append(row_obj)
@@ -366,6 +428,7 @@ def process_stock_rows(
         codigo = normalize_text(raw.get("codigo"))
         produto = normalize_text(raw.get("produto"))
         ean = normalize_text(raw.get("ean"))
+        dimensao = format_dimensao(raw.get("dimensao"))
         prev_br, prev_iso, tem_prev, obs_prev = parse_forecast_date(
             raw.get("previsao_producao")
         )
@@ -400,6 +463,7 @@ def process_stock_rows(
             codigo,
             produto,
             ean,
+            dimensao,
             prev_br,
             referencia,
             qualidade,
@@ -422,6 +486,7 @@ def process_stock_rows(
                 "codigo": codigo,
                 "produto": produto,
                 "ean": ean,
+                "dimensao": dimensao,
                 "previsao_producao": prev_br,
                 "previsao_iso": prev_iso,
                 "tem_previsao": tem_prev,
@@ -495,6 +560,13 @@ def get_demo_dataset() -> dict[str, Any]:
             "codigo": r[0],
             "produto": r[1],
             "ean": r[2],
+            "dimensao": (
+                "90 x 90"
+                if "991" in r[0] or "990" in r[0]
+                else "74,5 x 74,5 PR"
+                if "591" in r[0]
+                else "75,5 x 75,5 RT"
+            ),
             "previsao_producao": r[3],
             "referencia": "COMERCIAL" if r[4] == "C" else "EXTRA",
             "qualidade": r[4],

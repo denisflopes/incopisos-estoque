@@ -86,9 +86,10 @@ def api_status() -> dict[str, Any]:
 
 @app.get("/api/stock")
 def api_stock(
-    search: str = Query(default="", description="Busca por código, produto, EAN, lote, tonalidade ou data"),
+    search: str = Query(default="", description="Busca por código, produto, dimensão (ex: 74x74), EAN, lote, tonalidade ou data"),
     previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
     referencia: str = Query(default="all", description="Filtro de referência: all, EXTRA, COMERCIAL"),
+    dimensao: str = Query(default="all", description="Filtro de dimensão: all ou valor exato"),
     sort_by: str = Query(default="produto"),
     sort_dir: str = Query(default="asc", pattern="^(asc|desc)$"),
 ) -> dict[str, Any]:
@@ -98,6 +99,7 @@ def api_stock(
             "run": None,
             "items": [],
             "reference_counts": {"all": 0, "EXTRA": 0, "COMERCIAL": 0},
+            "dimension_counts": {},
             "filtered_summary": {
                 "rows": 0,
                 "unique_products": 0,
@@ -113,6 +115,7 @@ def api_stock(
         search=search,
         previsao_filter=previsao,
         referencia_filter=referencia,
+        dimensao_filter=dimensao,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
@@ -123,23 +126,28 @@ def api_stock(
     ready_m2 = round(total_m2 - forecast_m2, 2)
     unique_skus = len({i["codigo"] for i in items if i["codigo"]})
 
-    # Full run items for reference counts & overall unique SKU count
+    # Full run items for reference/dimension counts & overall unique SKU count
     all_items = (
         items
-        if (not search.strip() and previsao == "all" and referencia.lower() == "all")
+        if (not search.strip() and previsao == "all" and referencia.lower() == "all" and dimensao.lower() == "all")
         else get_stock_items_for_run(latest["id"])
     )
     run_unique_skus = len({i["codigo"] for i in all_items if i["codigo"]})
     ref_counts: dict[str, int] = {"all": len(all_items), "EXTRA": 0, "COMERCIAL": 0}
+    dim_counts: dict[str, int] = {}
     for row in all_items:
         ref_key = (row.get("referencia") or "").upper()
         if ref_key:
             ref_counts[ref_key] = ref_counts.get(ref_key, 0) + 1
+        dim_key = (row.get("dimensao") or "").strip()
+        if dim_key:
+            dim_counts[dim_key] = dim_counts.get(dim_key, 0) + 1
 
     return {
         "run": {**latest, "unique_products": run_unique_skus},
         "items": items,
         "reference_counts": ref_counts,
+        "dimension_counts": dim_counts,
         "filtered_summary": {
             "rows": len(items),
             "unique_products": unique_skus,
@@ -156,6 +164,7 @@ def api_products(
     search: str = Query(default=""),
     referencia: str = Query(default="all"),
     previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
+    dimensao: str = Query(default="all"),
 ) -> dict[str, Any]:
     latest = get_latest_valid_run()
     if not latest:
@@ -165,6 +174,7 @@ def api_products(
         search=search,
         referencia_filter=referencia,
         previsao_filter=previsao,
+        dimensao_filter=dimensao,
     )
     return {"run": latest, "products": products}
 
@@ -248,6 +258,7 @@ def api_export_csv(
     search: str = Query(default=""),
     previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
     referencia: str = Query(default="all"),
+    dimensao: str = Query(default="all"),
 ) -> StreamingResponse:
     latest = get_latest_valid_run()
     if not latest:
@@ -258,6 +269,7 @@ def api_export_csv(
         search=search,
         previsao_filter=previsao,
         referencia_filter=referencia,
+        dimensao_filter=dimensao,
     )
 
     buf = io.StringIO()
@@ -266,6 +278,7 @@ def api_export_csv(
         [
             "Código",
             "Produto",
+            "Dimensão",
             "EAN",
             "Referência",
             "Previsão Produção",
@@ -283,6 +296,7 @@ def api_export_csv(
             [
                 item["codigo"],
                 item["produto"],
+                item.get("dimensao", ""),
                 item["ean"],
                 item.get("referencia", ""),
                 item["previsao_producao"],
@@ -310,6 +324,7 @@ def api_export_xlsx(
     search: str = Query(default=""),
     previsao: str = Query(default="all", pattern="^(all|ready|forecast)$"),
     referencia: str = Query(default="all"),
+    dimensao: str = Query(default="all"),
 ) -> StreamingResponse:
     latest = get_latest_valid_run()
     if not latest:
@@ -320,12 +335,14 @@ def api_export_xlsx(
         search=search,
         previsao_filter=previsao,
         referencia_filter=referencia,
+        dimensao_filter=dimensao,
     )
     products = get_product_summary_for_run(
         latest["id"],
         search=search,
         referencia_filter=referencia,
         previsao_filter=previsao,
+        dimensao_filter=dimensao,
     )
 
     wb = Workbook()
@@ -340,6 +357,7 @@ def api_export_xlsx(
     headers = [
         "Código",
         "Produto",
+        "Dimensão",
         "EAN",
         "Referência",
         "Previsão Produção",
@@ -363,6 +381,7 @@ def api_export_xlsx(
             [
                 item["codigo"],
                 item["produto"],
+                item.get("dimensao", ""),
                 item["ean"],
                 item.get("referencia", ""),
                 item["previsao_producao"],
@@ -375,16 +394,16 @@ def api_export_xlsx(
                 item["linhas_agrupadas"],
             ]
         )
-        ws.cell(row=row_idx, column=11).number_format = "#,##0.00"
+        ws.cell(row=row_idx, column=12).number_format = "#,##0.00"
         if item["tem_previsao"]:
             for col_idx in range(1, len(headers) + 1):
                 c = ws.cell(row=row_idx, column=col_idx)
                 c.fill = forecast_fill
-                if col_idx in (5, 6):
+                if col_idx in (6, 7):
                     c.font = forecast_font
 
     ws.freeze_panes = "A2"
-    widths = [14, 36, 16, 14, 18, 48, 8, 9, 12, 12, 16, 14]
+    widths = [14, 36, 18, 16, 14, 18, 48, 8, 9, 12, 12, 16, 14]
     for idx, width in enumerate(widths, start=1):
         ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = width
 
@@ -393,6 +412,7 @@ def api_export_xlsx(
     p_headers = [
         "Código",
         "Produto",
+        "Dimensão",
         "EAN",
         "Referência",
         "Qtd. Lotes",
@@ -411,6 +431,7 @@ def api_export_xlsx(
             [
                 prod["codigo"],
                 prod["produto"],
+                prod.get("dimensao", ""),
                 prod["ean"],
                 prod.get("referencia", ""),
                 prod["qtd_lotes"],
@@ -420,10 +441,10 @@ def api_export_xlsx(
                 ", ".join(prod["datas_previsao"]),
             ]
         )
-        for c_num in (6, 7, 8):
+        for c_num in (7, 8, 9):
             ws2.cell(row=r_idx, column=c_num).number_format = "#,##0.00"
     ws2.freeze_panes = "A2"
-    for idx, width in enumerate([14, 38, 16, 14, 12, 20, 20, 20, 24], start=1):
+    for idx, width in enumerate([14, 38, 18, 16, 14, 12, 20, 20, 20, 24], start=1):
         ws2.column_dimensions[ws2.cell(row=1, column=idx).column_letter].width = width
 
     out = io.BytesIO()

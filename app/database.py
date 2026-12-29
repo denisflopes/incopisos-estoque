@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.config import DATA_DIR, DB_PATH
-from app.processor import infer_referencia
+from app.processor import dimensao_search_variants, format_dimensao, infer_referencia
 
 
 def utc_now_iso() -> str:
@@ -46,6 +46,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 codigo TEXT NOT NULL DEFAULT '',
                 produto TEXT NOT NULL DEFAULT '',
                 ean TEXT NOT NULL DEFAULT '',
+                dimensao TEXT NOT NULL DEFAULT '',
                 previsao_producao TEXT NOT NULL DEFAULT '',
                 previsao_iso TEXT NOT NULL DEFAULT '',
                 tem_previsao INTEGER NOT NULL DEFAULT 0,
@@ -75,12 +76,17 @@ def init_db(db_path: Path = DB_PATH) -> None:
         }
         if "referencia" not in existing_cols:
             conn.execute("ALTER TABLE stock_items ADD COLUMN referencia TEXT NOT NULL DEFAULT ''")
+        if "dimensao" not in existing_cols:
+            conn.execute("ALTER TABLE stock_items ADD COLUMN dimensao TEXT NOT NULL DEFAULT ''")
         if "image_url" not in existing_cols:
             conn.execute("ALTER TABLE stock_items ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
         if "produto_url" not in existing_cols:
             conn.execute("ALTER TABLE stock_items ADD COLUMN produto_url TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_referencia ON stock_items(referencia)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_stock_dimensao ON stock_items(dimensao)"
         )
         conn.commit()
 
@@ -134,13 +140,13 @@ def complete_sync_run_success(
         conn.executemany(
             """
             INSERT INTO stock_items (
-                sync_run_id, codigo, produto, ean,
+                sync_run_id, codigo, produto, ean, dimensao,
                 previsao_producao, previsao_iso, tem_previsao, observacao_previsao,
                 referencia, qualidade, bitola, tonalidade, lote,
                 metragem, linhas_agrupadas, image_url, produto_url, extra_json
             )
             VALUES (
-                :sync_run_id, :codigo, :produto, :ean,
+                :sync_run_id, :codigo, :produto, :ean, :dimensao,
                 :previsao_producao, :previsao_iso, :tem_previsao, :observacao_previsao,
                 :referencia, :qualidade, :bitola, :tonalidade, :lote,
                 :metragem, :linhas_agrupadas, :image_url, :produto_url, :extra_json
@@ -152,6 +158,7 @@ def complete_sync_run_success(
                     "codigo": item["codigo"],
                     "produto": item["produto"],
                     "ean": item["ean"],
+                    "dimensao": format_dimensao(item.get("dimensao", "")),
                     "previsao_producao": item["previsao_producao"],
                     "previsao_iso": item["previsao_iso"],
                     "tem_previsao": 1 if item["tem_previsao"] else 0,
@@ -294,12 +301,35 @@ def _append_referencia_clause(
         params.append(ref_norm)
 
 
+def _matches_search_query(item: dict[str, Any], query: str) -> bool:
+    q = " ".join(query.strip().lower().split())
+    if not q:
+        return True
+    q_compact = q.replace(" x ", "x").replace(",", ".")
+    parts = [
+        item.get("codigo", ""),
+        item.get("produto", ""),
+        item.get("ean", ""),
+        item.get("dimensao", ""),
+        *dimensao_search_variants(item.get("dimensao", "")),
+        item.get("referencia", ""),
+        item.get("qualidade", ""),
+        item.get("lote", ""),
+        item.get("tonalidade", ""),
+        item.get("bitola", ""),
+        item.get("previsao_producao", ""),
+    ]
+    hay = " ".join(str(p) for p in parts if p).lower()
+    return q in hay or q_compact in hay
+
+
 def get_stock_items_for_run(
     run_id: int,
     *,
     search: str = "",
     previsao_filter: str = "all",
     referencia_filter: str = "all",
+    dimensao_filter: str = "all",
     sort_by: str = "produto",
     sort_dir: str = "asc",
     db_path: Path = DB_PATH,
@@ -308,6 +338,7 @@ def get_stock_items_for_run(
         "codigo": "codigo",
         "produto": "produto",
         "ean": "ean",
+        "dimensao": "dimensao",
         "previsao_producao": "CASE WHEN previsao_iso = '' THEN '9999-12-31' ELSE previsao_iso END",
         "referencia": "referencia",
         "qualidade": "qualidade",
@@ -330,22 +361,10 @@ def get_stock_items_for_run(
 
     _append_referencia_clause(clauses, params, referencia_filter)
 
-    if search.strip():
-        like = f"%{search.strip()}%"
-        clauses.append(
-            """(
-                codigo LIKE ? OR
-                produto LIKE ? OR
-                ean LIKE ? OR
-                referencia LIKE ? OR
-                qualidade LIKE ? OR
-                lote LIKE ? OR
-                tonalidade LIKE ? OR
-                bitola LIKE ? OR
-                previsao_producao LIKE ?
-            )"""
-        )
-        params.extend([like] * 9)
+    dim_norm = (dimensao_filter or "all").strip()
+    if dim_norm and dim_norm.lower() != "all":
+        clauses.append("LOWER(dimensao) = ?")
+        params.append(format_dimensao(dim_norm).lower())
 
     where_sql = " AND ".join(clauses)
     query = f"""
@@ -356,12 +375,13 @@ def get_stock_items_for_run(
 
     with get_conn(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
-        return [
+        result = [
             {
                 "id": r["id"],
                 "codigo": r["codigo"],
                 "produto": r["produto"],
                 "ean": r["ean"],
+                "dimensao": r["dimensao"] or "",
                 "previsao_producao": r["previsao_producao"],
                 "previsao_iso": r["previsao_iso"],
                 "tem_previsao": bool(r["tem_previsao"]),
@@ -379,6 +399,9 @@ def get_stock_items_for_run(
             }
             for r in rows
         ]
+    if search.strip():
+        result = [item for item in result if _matches_search_query(item, search)]
+    return result
 
 
 def get_product_summary_for_run(
@@ -387,6 +410,7 @@ def get_product_summary_for_run(
     search: str = "",
     referencia_filter: str = "all",
     previsao_filter: str = "all",
+    dimensao_filter: str = "all",
     db_path: Path = DB_PATH,
 ) -> list[dict[str, Any]]:
     clauses = ["sync_run_id = ?"]
@@ -399,10 +423,10 @@ def get_product_summary_for_run(
 
     _append_referencia_clause(clauses, params, referencia_filter)
 
-    if search.strip():
-        like = f"%{search.strip()}%"
-        clauses.append("(codigo LIKE ? OR produto LIKE ? OR ean LIKE ? OR referencia LIKE ?)")
-        params.extend([like, like, like, like])
+    dim_norm = (dimensao_filter or "all").strip()
+    if dim_norm and dim_norm.lower() != "all":
+        clauses.append("LOWER(dimensao) = ?")
+        params.append(format_dimensao(dim_norm).lower())
 
     where_sql = " AND ".join(clauses)
     query = f"""
@@ -410,6 +434,7 @@ def get_product_summary_for_run(
             codigo,
             produto,
             ean,
+            MAX(dimensao) AS dimensao,
             referencia,
             MAX(qualidade) AS qualidade,
             COUNT(*) AS qtd_lotes,
@@ -428,11 +453,12 @@ def get_product_summary_for_run(
 
     with get_conn(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
-        return [
+        products = [
             {
                 "codigo": r["codigo"],
                 "produto": r["produto"],
                 "ean": r["ean"],
+                "dimensao": r["dimensao"] or "",
                 "referencia": infer_referencia(r["referencia"], r["qualidade"]),
                 "qualidade": r["qualidade"] or "",
                 "qtd_lotes": int(r["qtd_lotes"]),
@@ -450,6 +476,9 @@ def get_product_summary_for_run(
             }
             for r in rows
         ]
+    if search.strip():
+        products = [p for p in products if _matches_search_query(p, search)]
+    return products
 
 
 def _hydrate_run(row: sqlite3.Row) -> dict[str, Any]:

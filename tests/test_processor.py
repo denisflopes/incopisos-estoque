@@ -224,3 +224,39 @@ def test_http_scraper_select_matching():
     marca_opts = [("0", "Todas"), ("2", "Incopisos"), ("11", "Marmoceramica")]
     assert _pick_select_value(marca_opts, "INCOPISOS") == "2"
     assert _pick_select_value(marca_opts, "Incopisos") == "2"
+
+
+def test_parse_report_html_extracts_dimensions_and_search_variants():
+    from app.processor import dimensao_search_variants, format_dimensao, parse_report_html
+
+    assert format_dimensao("Tamanho: 74,50 x 74,50 PR") == "74,5 x 74,5 PR"
+    assert format_dimensao("Tamanho: 90,00 x 90,00") == "90 x 90"
+    assert format_dimensao("18,00 x 113,00 RT") == "18 x 113 RT"
+
+    variants = dimensao_search_variants("74,5 x 74,5 PR")
+    assert "74x74" in variants
+    assert "74x74 pr" in variants
+    assert "74.5x74.5 pr" in variants
+
+    html = """
+    <table>
+      <tr>
+        <th>Código</th><th>Produto</th><th>EAN</th><th>Previsão de Produção</th>
+        <th>Ref</th><th>Bit.</th><th>Ton.</th><th>Lote</th><th>Saldo(M²)</th>
+      </tr>
+      <tr><td colspan="7">Tamanho: 74,50 x 74,50 PR</td></tr>
+      <tr>
+        <td>IPR974006A</td><td>PISO CLASSIC 74</td><td>7899896547835</td><td></td>
+        <td>A</td><td>30</td><td>105</td><td>0003-26</td><td>500,00</td>
+      </tr>
+      <tr><td colspan="7">Tamanho: 90,00 x 90,00</td></tr>
+      <tr>
+        <td>IAC991012A</td><td>PISO POEME 90</td><td>7899896551252</td><td></td>
+        <td>A</td><td>30</td><td>106</td><td>0006-26</td><td>1.200,00</td>
+      </tr>
+    </table>
+    """
+    parsed = parse_report_html(html)
+    assert len(parsed["raw_items"]) == 2
+    assert parsed["raw_items"][0]["dimensao"] == "74,5 x 74,5 PR"
+    assert parsed["raw_items"][1]["dimensao"] == "90 x 90"

@@ -5,6 +5,7 @@ const state = {
   search: "",
   referencia: "all", // all | EXTRA | COMERCIAL
   previsao: "all", // all | ready | forecast
+  dimensao: "all", // all | exact dimension label
   sortBy: "produto",
   sortDir: "asc",
   status: null,
@@ -59,6 +60,92 @@ function renderRefBadge(ref, qualidade = "") {
         ? "Comercial"
         : norm;
   return `<span class="ref-badge ${cls}">${esc(label)}</span>`;
+}
+
+function renderDimBadge(dimensao) {
+  const d = String(dimensao || "").trim();
+  if (!d) return "";
+  return `<span class="dim-badge" title="Dimensão ${esc(d)}">${esc(d)}</span>`;
+}
+
+function parseDimSortKey(dim) {
+  const s = String(dim || "").trim();
+  if (!s) return [999999, 999999, ""];
+  const m = s.match(/(\d+(?:[,.]\d+)?)\s*[xX×]\s*(\d+(?:[,.]\d+)?)/);
+  if (!m) return [999998, 999998, s.toLowerCase()];
+  const w = parseFloat(m[1].replace(",", ".")) || 0;
+  const h = parseFloat(m[2].replace(",", ".")) || 0;
+  return [w, h, s.toLowerCase()];
+}
+
+function compareDimensoes(a, b) {
+  const [aw, ah, as] = parseDimSortKey(a);
+  const [bw, bh, bs] = parseDimSortKey(b);
+  if (aw !== bw) return aw - bw;
+  if (ah !== bh) return ah - bh;
+  return as.localeCompare(bs);
+}
+
+function buildDimSearchAliases(dimensao) {
+  const raw = String(dimensao || "").trim().toLowerCase();
+  if (!raw) return "";
+  const aliases = new Set([
+    raw,
+    raw.replace(/\s*[x×]\s*/g, "x"),
+    raw.replace(/,/g, "."),
+    raw.replace(/,/g, ".").replace(/\s*[x×]\s*/g, "x"),
+  ]);
+  const m = raw.match(/^(\d+)(?:[,.]\d+)?\s*[x×]\s*(\d+)(?:[,.]\d+)?(?:\s+(.*))?$/);
+  if (m) {
+    const [, w, h, suffix] = m;
+    aliases.add(`${w}x${h}`);
+    aliases.add(`${w} x ${h}`);
+    if (suffix && suffix.trim()) {
+      aliases.add(`${w}x${h} ${suffix.trim()}`);
+      aliases.add(`${w} x ${h} ${suffix.trim()}`);
+    }
+  }
+  return Array.from(aliases).join(" ");
+}
+
+function tokenizeSearchQuery(query) {
+  const normalized = String(query || "")
+    .trim()
+    .toLowerCase()
+    .replace(/(\d+(?:[,.]\d+)?)\s*[x×]\s*(\d+(?:[,.]\d+)?)/g, "$1x$2")
+    .replace(/,/g, ".");
+  if (!normalized) return [];
+  return normalized.split(/\s+/).filter(Boolean);
+}
+
+function matchesSmartSearch(haystackText, dimensao, queryTokens) {
+  if (!queryTokens.length) return true;
+  const hay = `${haystackText} ${buildDimSearchAliases(dimensao)}`
+    .toLowerCase()
+    .replace(/,/g, ".");
+  return queryTokens.every((tok) => hay.includes(tok));
+}
+
+function renderDimensionOptions(dimCounts) {
+  const sel = document.getElementById("dimensaoSelect");
+  if (!sel || !dimCounts) return;
+  const entries = Object.entries(dimCounts).sort((a, b) => compareDimensoes(a[0], b[0]));
+  const current = state.dimensao || "all";
+  const optsHtml = [
+    `<option value="all">Todas as dimensões (${fmtInt.format(entries.length)})</option>`,
+    ...entries.map(
+      ([dim, count]) =>
+        `<option value="${esc(dim)}">${esc(dim)} (${fmtInt.format(count)})</option>`
+    ),
+  ].join("");
+  sel.innerHTML = optsHtml;
+  if (current !== "all" && entries.some(([dim]) => dim === current)) {
+    sel.value = current;
+  } else {
+    sel.value = "all";
+    state.dimensao = "all";
+  }
+  sel.classList.toggle("active-filter", sel.value !== "all");
 }
 
 function formatDateTimeBR(iso) {
@@ -218,18 +305,24 @@ function plural(n, singular, pluralWord) {
   return `${fmtInt.format(n)} ${n === 1 ? singular : pluralWord}`;
 }
 
-function renderKPIs(run, fsum, refCounts) {
+function renderKPIs(run, fsum, refCounts, dimCounts) {
   renderReferenceCounts(refCounts);
+  if (dimCounts) renderDimensionOptions(dimCounts);
 
   const isFiltered =
-    state.referencia !== "all" || state.previsao !== "all" || state.search.trim() !== "";
+    state.referencia !== "all" ||
+    state.previsao !== "all" ||
+    state.dimensao !== "all" ||
+    state.search.trim() !== "";
 
   const scopeLabel =
-    state.referencia === "EXTRA"
-      ? "Estoque · Extra"
-      : state.referencia === "COMERCIAL"
-        ? "Estoque · Comercial"
-        : "Estoque Total";
+    state.dimensao !== "all"
+      ? `Estoque · ${state.dimensao}`
+      : state.referencia === "EXTRA"
+        ? "Estoque · Extra"
+        : state.referencia === "COMERCIAL"
+          ? "Estoque · Comercial"
+          : "Estoque Total";
   document.getElementById("kpiScopeLabel").textContent = scopeLabel;
 
   if (isFiltered && fsum) {
@@ -300,6 +393,7 @@ function renderEditorialView(items) {
         : `<span class="tag-thumb-fallback">${esc((item.codigo || "PISO").slice(0, 4))}</span>`;
 
       const refBadge = renderRefBadge(item.referencia, item.qualidade);
+      const dimBadge = renderDimBadge(item.dimensao);
 
       const specs = [
         item.bitola ? `<span class="spec-item"><span>Bit</span>${esc(item.bitola)}</span>` : "",
@@ -331,6 +425,7 @@ function renderEditorialView(items) {
               <div class="tag-top-line">
                 <span class="sku-code">${esc(item.codigo)}</span>
                 ${refBadge}
+                ${dimBadge}
               </div>
               <span class="tag-title">${esc(item.produto)}</span>
             </div>
@@ -354,7 +449,7 @@ function renderEditorialView(items) {
 function renderTableView(items) {
   const tbody = document.getElementById("stockTbody");
   if (!items.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">Nenhum item encontrado com os filtros atuais.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">Nenhum item encontrado com os filtros atuais.</td></tr>`;
     return;
   }
 
@@ -389,6 +484,7 @@ function renderTableView(items) {
               <span>${esc(item.produto)}</span>
             </button>
           </td>
+          <td class="mono dim-cell">${esc(item.dimensao || "—")}</td>
           <td class="center">${refBadge || esc(item.qualidade)}</td>
           <td class="mono">${esc(item.ean)}</td>
           <td>${prevCell}</td>
@@ -417,6 +513,7 @@ function renderBentoView(products) {
         : `<div class="bento-media-empty">Sem imagem em cache</div>`;
 
       const refBadge = renderRefBadge(p.referencia, p.qualidade);
+      const dimBadge = renderDimBadge(p.dimensao);
 
       return `
         <article class="bento-card">
@@ -434,7 +531,10 @@ function renderBentoView(products) {
           </div>
           <div class="bento-body">
             <div class="bento-head-line">
-              ${refBadge}
+              <div class="bento-head-badges">
+                ${refBadge}
+                ${dimBadge}
+              </div>
               <span class="bento-lots">${fmtInt.format(p.qtd_lotes)} ${p.qtd_lotes === 1 ? "lote" : "lotes"}</span>
             </div>
             <h3 class="bento-title">${esc(p.produto)}</h3>
@@ -462,6 +562,7 @@ function getSpecimenRecord(type, idx) {
       codigo: p.codigo,
       produto: p.produto,
       ean: p.ean,
+      dimensao: p.dimensao || "",
       referencia: normalizeRef(p.referencia, p.qualidade),
       qualidade: p.qualidade || "",
       image_url: p.image_url,
@@ -519,6 +620,7 @@ function showHoverSpecimen(rec, clientX, clientY) {
 
   const metaChips = [
     `<span>${fmtNum.format(rec.metragem)} m²</span>`,
+    rec.dimensao ? `<span>${esc(rec.dimensao)}</span>` : "",
     refNorm ? `<span>${esc(refNorm)}</span>` : "",
     rec.bitola ? `<span>Bit ${esc(rec.bitola)}</span>` : "",
     rec.tonalidade ? `<span>Ton ${esc(rec.tonalidade)}</span>` : "",
@@ -569,6 +671,16 @@ function openLightbox(rec) {
     lbRef.hidden = true;
   }
 
+  const lbDim = document.getElementById("lightboxDim");
+  if (lbDim) {
+    if (rec.dimensao) {
+      lbDim.hidden = false;
+      lbDim.textContent = rec.dimensao;
+    } else {
+      lbDim.hidden = true;
+    }
+  }
+
   document.getElementById("lightboxTitle").textContent = rec.produto || "Amostra";
 
   const img = document.getElementById("lightboxImg");
@@ -593,6 +705,7 @@ function openLightbox(rec) {
 
   const specs = [
     ["Metragem", `${fmtNum.format(rec.metragem)} m²`],
+    ["Dimensão", rec.dimensao || "—"],
     ["Referência", refNorm ? `${refNorm}${rec.qualidade ? ` (${rec.qualidade})` : ""}` : (rec.qualidade || "—")],
     ["Código", rec.codigo || "—"],
     ["EAN", rec.ean || "—"],
@@ -628,20 +741,31 @@ function computeRefCounts(allItems) {
   return counts;
 }
 
+function computeDimCounts(allItems) {
+  const counts = {};
+  for (const item of allItems) {
+    const d = String(item.dimensao || "").trim();
+    if (d) counts[d] = (counts[d] || 0) + 1;
+  }
+  return counts;
+}
+
 function filterStaticData() {
   const raw = state.staticRaw;
   if (!raw) return;
 
   const allItems = raw.items || [];
   const refCounts = computeRefCounts(allItems);
+  const dimCounts = computeDimCounts(allItems);
 
-  const q = state.search.trim().toLowerCase();
+  const queryTokens = tokenizeSearchQuery(state.search);
   const filteredItems = allItems.filter((i) => {
     const itemRef = normalizeRef(i.referencia, i.qualidade);
     if (state.referencia !== "all" && itemRef !== state.referencia) return false;
+    if (state.dimensao !== "all" && String(i.dimensao || "").trim() !== state.dimensao) return false;
     if (state.previsao === "forecast" && !i.tem_previsao) return false;
     if (state.previsao === "ready" && i.tem_previsao) return false;
-    if (!q) return true;
+    if (!queryTokens.length) return true;
     const hay = [
       i.codigo,
       i.produto,
@@ -652,10 +776,8 @@ function filterStaticData() {
       i.tonalidade,
       i.bitola,
       i.previsao_producao,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return hay.includes(q);
+    ].join(" ");
+    return matchesSmartSearch(hay, i.dimensao, queryTokens);
   });
 
   const dir = state.sortDir === "desc" ? -1 : 1;
@@ -663,6 +785,11 @@ function filterStaticData() {
   filteredItems.sort((a, b) => {
     if (col === "metragem") {
       return (Number(a.metragem || 0) - Number(b.metragem || 0)) * dir;
+    }
+    if (col === "dimensao") {
+      const cmp = compareDimensoes(a.dimensao, b.dimensao);
+      if (cmp !== 0) return cmp * dir;
+      return String(a.produto || "").localeCompare(String(b.produto || ""));
     }
     let va;
     let vb;
@@ -697,7 +824,8 @@ function filterStaticData() {
       forecast_metragem: Math.round(forecastM2 * 100) / 100,
       forecast_rows: forecastItems.length,
     },
-    refCounts
+    refCounts,
+    dimCounts
   );
 
   if (state.tab === "editorial") {
@@ -708,10 +836,15 @@ function filterStaticData() {
     state.products = (raw.products || []).filter((p) => {
       const pRef = normalizeRef(p.referencia, p.qualidade);
       if (state.referencia !== "all" && pRef !== state.referencia) return false;
+      if (state.dimensao !== "all" && String(p.dimensao || "").trim() !== state.dimensao) return false;
       if (state.previsao === "forecast" && !(p.lotes_com_previsao > 0)) return false;
       if (state.previsao === "ready" && !(p.metragem_pronta > 0)) return false;
-      if (!q) return true;
-      return `${p.codigo} ${p.produto} ${p.ean} ${pRef}`.toLowerCase().includes(q);
+      if (!queryTokens.length) return true;
+      return matchesSmartSearch(
+        `${p.codigo} ${p.produto} ${p.ean} ${pRef}`,
+        p.dimensao,
+        queryTokens
+      );
     });
     renderBentoView(state.products);
   }
@@ -754,6 +887,7 @@ async function loadData() {
     search: state.search,
     referencia: state.referencia,
     previsao: state.previsao,
+    dimensao: state.dimensao,
     sort_by: state.sortBy,
     sort_dir: state.sortDir,
   });
@@ -766,13 +900,19 @@ async function loadData() {
             search: state.search,
             referencia: state.referencia,
             previsao: state.previsao,
+            dimensao: state.dimensao,
           }).toString()}`
         )
       : Promise.resolve(null);
 
   const [stockData, prodData] = await Promise.all([stockPromise, prodPromise]);
   state.items = stockData.items || [];
-  renderKPIs(stockData.run, stockData.filtered_summary || {}, stockData.reference_counts);
+  renderKPIs(
+    stockData.run,
+    stockData.filtered_summary || {},
+    stockData.reference_counts,
+    stockData.dimension_counts
+  );
 
   if (state.tab === "editorial") {
     renderEditorialView(state.items);
@@ -931,6 +1071,16 @@ function bindEvents() {
     btn.addEventListener("click", () => setPrevisaoFilter(btn.dataset.previsao));
   });
 
+  // Dimensão selector
+  const dimSelect = document.getElementById("dimensaoSelect");
+  if (dimSelect) {
+    dimSelect.addEventListener("change", () => {
+      state.dimensao = dimSelect.value || "all";
+      dimSelect.classList.toggle("active-filter", state.dimensao !== "all");
+      loadData();
+    });
+  }
+
   const toggleForecast = () => {
     setPrevisaoFilter(state.previsao === "forecast" ? "all" : "forecast");
   };
@@ -1049,6 +1199,7 @@ function bindEvents() {
       search: state.search,
       referencia: state.referencia,
       previsao: state.previsao,
+      dimensao: state.dimensao,
     });
     window.location.href = `/api/export/${fmt}?${params.toString()}`;
   };

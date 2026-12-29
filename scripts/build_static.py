@@ -38,6 +38,7 @@ def _build_product_summary(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "codigo": item["codigo"],
                 "produto": item["produto"],
                 "ean": item["ean"],
+                "dimensao": item.get("dimensao", ""),
                 "referencia": ref,
                 "qualidade": item.get("qualidade", ""),
                 "qtd_lotes": 0,
@@ -50,6 +51,9 @@ def _build_product_summary(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "produto_url": "",
             }
             by_sku[key] = entry
+
+        if not entry["dimensao"] and item.get("dimensao"):
+            entry["dimensao"] = item["dimensao"]
 
         m2 = float(item["metragem"])
         entry["qtd_lotes"] += 1
@@ -88,6 +92,7 @@ def _write_csv(items: list[dict[str, Any]], out_path: Path) -> None:
             [
                 "Código",
                 "Produto",
+                "Dimensão",
                 "EAN",
                 "Referência",
                 "Previsão Produção",
@@ -105,6 +110,7 @@ def _write_csv(items: list[dict[str, Any]], out_path: Path) -> None:
                 [
                     item["codigo"],
                     item["produto"],
+                    item.get("dimensao", ""),
                     item["ean"],
                     item.get("referencia", ""),
                     item["previsao_producao"],
@@ -137,6 +143,7 @@ def _write_xlsx(
     headers = [
         "Código",
         "Produto",
+        "Dimensão",
         "EAN",
         "Referência",
         "Previsão Produção",
@@ -160,6 +167,7 @@ def _write_xlsx(
             [
                 item["codigo"],
                 item["produto"],
+                item.get("dimensao", ""),
                 item["ean"],
                 item.get("referencia", ""),
                 item["previsao_producao"],
@@ -172,22 +180,23 @@ def _write_xlsx(
                 int(item.get("linhas_agrupadas", 1)),
             ]
         )
-        ws.cell(row=row_idx, column=11).number_format = "#,##0.00"
+        ws.cell(row=row_idx, column=12).number_format = "#,##0.00"
         if item["tem_previsao"]:
             for col_idx in range(1, len(headers) + 1):
                 c = ws.cell(row=row_idx, column=col_idx)
                 c.fill = forecast_fill
-                if col_idx in (5, 6):
+                if col_idx in (6, 7):
                     c.font = forecast_font
 
     ws.freeze_panes = "A2"
-    for idx, width in enumerate([14, 36, 16, 14, 18, 48, 8, 9, 12, 12, 16, 14], start=1):
+    for idx, width in enumerate([14, 36, 18, 16, 14, 18, 48, 8, 9, 12, 12, 16, 14], start=1):
         ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = width
 
     ws2 = wb.create_sheet("Resumo por Produto")
     p_headers = [
         "Código",
         "Produto",
+        "Dimensão",
         "EAN",
         "Referência",
         "Qtd. Lotes",
@@ -206,6 +215,7 @@ def _write_xlsx(
             [
                 prod["codigo"],
                 prod["produto"],
+                prod.get("dimensao", ""),
                 prod["ean"],
                 prod.get("referencia", ""),
                 prod["qtd_lotes"],
@@ -215,10 +225,10 @@ def _write_xlsx(
                 ", ".join(prod["datas_previsao"]),
             ]
         )
-        for c_num in (6, 7, 8):
+        for c_num in (7, 8, 9):
             ws2.cell(row=r_idx, column=c_num).number_format = "#,##0.00"
     ws2.freeze_panes = "A2"
-    for idx, width in enumerate([14, 38, 16, 14, 12, 20, 20, 20, 24], start=1):
+    for idx, width in enumerate([14, 38, 18, 16, 14, 12, 20, 20, 20, 24], start=1):
         ws2.column_dimensions[ws2.cell(row=1, column=idx).column_letter].width = width
 
     wb.save(out_path)
@@ -354,6 +364,7 @@ def build_static_site(
             "codigo": i["codigo"],
             "produto": i["produto"],
             "ean": i["ean"],
+            "dimensao": i.get("dimensao", ""),
             "previsao_producao": i["previsao_producao"],
             "previsao_iso": i["previsao_iso"],
             "tem_previsao": bool(i["tem_previsao"]),
